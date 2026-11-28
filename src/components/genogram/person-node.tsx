@@ -6,6 +6,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
@@ -28,7 +29,7 @@ export interface PersonNodeData {
   connectionOrigin?: boolean;
   keyboardReachable?: boolean;
   onChooseConnection?: () => void;
-  onQuickAdd?: (relativeType: string) => void;
+  onQuickAdd?: (relativeType: string, createNewParent?: boolean) => void;
   [key: string]: unknown;
 }
 
@@ -118,16 +119,20 @@ function PersonNodeComponent({ data, selected }: NodeProps) {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-                <DropdownMenuItem onClick={() => d.onQuickAdd?.("Pai")}>
-                  Adicionar pai
+                <DropdownMenuItem onSelect={() => d.onQuickAdd?.("Pai")}>
+                  Vincular pais existentes
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => d.onQuickAdd?.("Mãe")}>
-                  Adicionar mãe
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => d.onQuickAdd?.("Pai", true)}>
+                  Cadastrar novo pai
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => d.onQuickAdd?.("Filho(a)")}>
+                <DropdownMenuItem onSelect={() => d.onQuickAdd?.("Mãe", true)}>
+                  Cadastrar nova mãe
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => d.onQuickAdd?.("Filho(a)")}>
                   Adicionar filho(a)
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => d.onQuickAdd?.("Irmã(o)")}>
+                <DropdownMenuItem onSelect={() => d.onQuickAdd?.("Irmã(o)")}>
                   Adicionar irmã(o)
                 </DropdownMenuItem>
               </DropdownMenuContent>

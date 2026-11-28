@@ -104,6 +104,49 @@ function threeGen() {
 }
 
 describe("filiação revisada e etiquetas legadas", () => {
+  it("reúne as irmãs na primeira linha depois da confirmação do genitor em comum", () => {
+    const consultante = p("Consultante", { is_proband: true });
+    const pai = p("Pai", { relationship_to_proband: "Pai" });
+    const irma1 = p("Irmã mais velha", { relationship_to_proband: "Irmã" });
+    const irma2 = p("Irmã mais nova", { relationship_to_proband: "Irmã" });
+    const persons = [consultante, pai, irma1, irma2];
+    const rels = [par(pai.id, irma1.id), par(pai.id, irma2.id)];
+    expect(buildLogicalGraph({ persons, rels }).topRowIds).toEqual(new Set([consultante.id]));
+
+    const graph = buildLogicalGraph({ persons, rels: [...rels, par(pai.id, consultante.id)] });
+    expect(graph.topRowIds).toEqual(new Set([consultante.id, irma1.id, irma2.id]));
+    const { personPos } = layoutGraph(graph);
+    expect(personPos.get(irma1.id)?.y).toBe(personPos.get(consultante.id)?.y);
+    expect(personPos.get(irma2.id)?.y).toBe(personPos.get(consultante.id)?.y);
+  });
+
+  it("respeita irmandade biológica direta com filiação parcial e sinaliza dois pares incompatíveis", () => {
+    const { cli, irmao, pai, mae } = threeGen();
+    const outroPai = p("Outro pai");
+    const outraMae = p("Outra mãe");
+    const persons = [cli, irmao, pai, mae, outroPai, outraMae];
+    const rels = [
+      par(pai.id, cli.id),
+      par(mae.id, cli.id),
+      par(outroPai.id, irmao.id),
+      { ...par(cli.id, irmao.id), relationship_type: "sibling" },
+    ];
+    const partial = buildLogicalGraph({ persons, rels });
+    expect(partial.topRowIds).toEqual(new Set([cli.id, irmao.id]));
+    expect(getResolvedParents(partial, irmao.id).map(({ personId }) => personId)).toEqual([
+      outroPai.id,
+    ]);
+
+    const conflict = buildLogicalGraph({ persons, rels: [...rels, par(outraMae.id, irmao.id)] });
+    expect(conflict.topRowIds).toEqual(new Set([cli.id]));
+    expect(conflict.warnings).toContainEqual(
+      expect.objectContaining({
+        personId: irmao.id,
+        message: expect.stringContaining("não coincide com a filiação biológica"),
+      }),
+    );
+  });
+
   it("não recria pais removidos de uma pessoa revisada e restaura a leitura legada ao desfazer a primeira revisão", () => {
     const consultante = p("Consultante", { is_proband: true, parentage_reviewed: true });
     const pai = p("Pai", { relationship_to_proband: "Pai" });

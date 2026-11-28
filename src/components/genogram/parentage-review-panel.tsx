@@ -51,6 +51,7 @@ export function ParentageReviewPanel({
   draft,
   people,
   previousSource,
+  sharedParentReviewName,
   error,
   validation,
   pending,
@@ -63,6 +64,7 @@ export function ParentageReviewPanel({
   draft: ParentageDraft;
   people: readonly PersonOption[];
   previousSource?: ReviewSource;
+  sharedParentReviewName?: string;
   error: string | undefined;
   validation: string | null;
   pending: boolean;
@@ -113,7 +115,7 @@ export function ParentageReviewPanel({
           <h2 id={headingId} ref={heading} tabIndex={-1}>
             Revisão de filiação
           </h2>
-          <p>{parentagePersonName(child)}</p>
+          <p>Filho ou filha · {parentagePersonName(child)}</p>
         </div>
         <Button
           className="size-11 shrink-0"
@@ -203,11 +205,11 @@ export function ParentageReviewPanel({
               {draft.proposed.map((parent, slot) => (
                 <div key={slot} className="geno-parentage-slot">
                   <label className="geno-parentage-search">
-                    <span className="sr-only">Buscar genitor {slot + 1}</span>
+                    <span className="sr-only">Buscar genitor {slot + 1} já cadastrado</span>
                     <Search className="size-4" aria-hidden />
                     <input
                       value={queries[slot]}
-                      placeholder="Buscar nome, parentesco ou ano"
+                      placeholder="Buscar no mapa por nome, parentesco ou ano"
                       onChange={(event) => {
                         const value = event.target.value;
                         setQueries((current) =>
@@ -296,6 +298,19 @@ export function ParentageReviewPanel({
                 </p>
               )}
             </div>
+
+            {proposedIds.size > 0 && (
+              <p className="mt-3 rounded-md border border-border bg-forest-mist px-3 py-2 text-sm break-words text-forest">
+                <strong>{parentagePersonName(child)}</strong> é filho(a) de{" "}
+                {[...proposedIds].map(parentName).join(" e ")}.
+              </p>
+            )}
+            {sharedParentReviewName && (
+              <p className="mt-2 text-sm text-muted-foreground">
+                Para reunir as irmãs ou irmãos no topo, revise também a natureza do genitor em comum
+                na filiação de <strong>{sharedParentReviewName}</strong>.
+              </p>
+            )}
 
             <details className="geno-parentage-source">
               <summary>Registrar fonte e observação</summary>

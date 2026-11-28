@@ -112,7 +112,7 @@ export const IMPORT_FIELDS = [
   {
     key: "relationship",
     label: "Parentesco",
-    aliases: ["parentesco", "vinculo", "vínculo", "relação", "relacao"],
+    aliases: ["parentesco", "vinculo", "vínculo", "relação", "relacao", "descrever o parentesco"],
   },
   {
     key: "birth",
@@ -134,7 +134,11 @@ export const IMPORT_FIELDS = [
   { key: "vices", label: "Vícios", aliases: ["vícios", "vicios"] },
   { key: "temperament", label: "Temperamento", aliases: ["temperamento"] },
   { key: "order", label: "Ordem", aliases: ["ordem", "ordem de nascimento"] },
-  { key: "notes", label: "Observações", aliases: ["obs", "observações", "observacoes", "notas"] },
+  {
+    key: "notes",
+    label: "Observações",
+    aliases: ["obs", "observações", "observacoes", "notas", "observações sobre esta pessoa"],
+  },
 ] as const;
 export type FieldKey = (typeof IMPORT_FIELDS)[number]["key"];
 export type Mapping = Partial<Record<FieldKey, number>>; // field -> índice da coluna
@@ -220,7 +224,7 @@ const norm = (s: string) =>
 export function autoMap(header: string[], useTemplateOrder = true): Mapping {
   const m: Mapping = {};
   header.forEach((h, i) => {
-    const n = norm(h || "");
+    const n = norm(h || "").replace(/^(observacoes sobre esta pessoa) \(.*$/, "$1");
     const f = IMPORT_FIELDS.find((x) => x.aliases.some((a) => norm(a) === n));
     if (f && m[f.key] === undefined) m[f.key] = i;
   });
@@ -257,6 +261,31 @@ function needsSiblingReference(relationship: string) {
   return /^(?:irmao|irma|irmaos|irmas)(?: mais (?:velho|velha|novo|nova))?$/.test(
     norm(relationship),
   );
+}
+
+const birthOrderWords = [
+  "primeiro",
+  "segundo",
+  "terceiro",
+  "quarto",
+  "quinto",
+  "sexto",
+  "setimo",
+  "oitavo",
+  "nono",
+  "decimo",
+];
+
+function parseBirthOrder(value: string): number | null {
+  const ordinal = value.match(/^([1-9]\d{0,2})(?:\s*[ºª])?$/);
+  if (ordinal) return Number(ordinal[1]);
+
+  const word = norm(value)
+    .replace(/ filh[oa]$/, "")
+    .replace(/a$/, "o");
+  if (word === "primogenito") return 1;
+  const index = birthOrderWords.indexOf(word);
+  return index < 0 ? null : index + 1;
 }
 
 export function analyzeImport(
@@ -306,7 +335,8 @@ export function analyzeImport(
     const death = deathP.kind === "exact" ? deathP.iso : null;
     if (birth && death && birth > death) messages.push("Falecimento anterior ao nascimento");
     const orderRaw = get(r, "order");
-    if (orderRaw && !/^[1-9]\d{0,2}$/.test(orderRaw))
+    const birthOrder = parseBirthOrder(orderRaw);
+    if (orderRaw && birthOrder === null)
       messages.push(`Ordem deve ser inteiro positivo: "${orderRaw}"`);
 
     const warnings: string[] = [];
@@ -354,7 +384,7 @@ export function analyzeImport(
       occupation: get(r, "occupation") || null,
       vices: get(r, "vices") || null,
       temperament: get(r, "temperament") || null,
-      birth_order: orderRaw ? Number(orderRaw) : null,
+      birth_order: birthOrder,
       notes: [get(r, "notes"), ...partialNotes].filter(Boolean).join("\n") || null,
     };
     if (dup)

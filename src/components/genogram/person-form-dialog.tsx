@@ -56,6 +56,7 @@ interface Props {
   defaultRelationship?: string;
   defaultGender?: string;
   onCreated?: (id: string) => void;
+  onChooseExistingParent?: () => void;
   quickLink?: {
     targetId: string;
     targetName: string;
@@ -98,6 +99,15 @@ const empty: FormState = {
   relationship_to_proband: "",
 };
 
+function comparableName(name: string) {
+  return name
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLocaleLowerCase("pt-BR")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "");
+}
+
 export function PersonFormDialog({
   open,
   onOpenChange,
@@ -107,6 +117,7 @@ export function PersonFormDialog({
   defaultRelationship,
   defaultGender,
   onCreated,
+  onChooseExistingParent,
   quickLink,
   allPersons = [],
 }: Props) {
@@ -119,6 +130,14 @@ export function PersonFormDialog({
   const [linkKind, setLinkKind] = useState("unknown");
   const [linkedCreation, setLinkedCreation] = useState(true);
   const [replaces, setReplaces] = useState("");
+  const [confirmedHomonym, setConfirmedHomonym] = useState(false);
+  const creatingParent = !editing && quickLink?.direction === "parent";
+  const enteredName = comparableName(v.full_name);
+  const matchingPeople =
+    creatingParent && enteredName
+      ? allPersons.filter((person) => comparableName(person.full_name) === enteredName)
+      : [];
+  const needsHomonymConfirmation = matchingPeople.length > 0 && !confirmedHomonym;
   const needsReplacement = quickLink?.direction === "parent" && quickLink.parents.length >= 2;
   const fromClient = editing?.is_proband === true;
 
@@ -154,6 +173,7 @@ export function PersonFormDialog({
     setLinkKind("unknown");
     setLinkedCreation(true);
     setReplaces("");
+    setConfirmedHomonym(false);
   }, [open, editing, defaultRelationship, defaultGender]);
 
   const mutation = useMutation({
@@ -340,7 +360,13 @@ export function PersonFormDialog({
                   Dossiê
                 </p>
                 <SheetTitle className="font-serif text-3xl font-bold text-forest">
-                  {editing ? "Editar pessoa" : quickLink ? "Adicionar parente" : "Adicionar pessoa"}
+                  {editing
+                    ? "Editar pessoa"
+                    : creatingParent
+                      ? "Cadastrar novo genitor"
+                      : quickLink
+                        ? "Adicionar parente"
+                        : "Adicionar pessoa"}
                 </SheetTitle>
               </div>
             </div>
@@ -362,6 +388,7 @@ export function PersonFormDialog({
             className="space-y-8 pb-8"
             onSubmit={(e) => {
               e.preventDefault();
+              if (mutation.isPending || needsHomonymConfirmation) return;
               mutation.mutate(v);
             }}
           >
@@ -441,7 +468,10 @@ export function PersonFormDialog({
                       readOnly={fromClient}
                       autoFocus
                       value={v.full_name}
-                      onChange={(e) => set("full_name", e.target.value)}
+                      onChange={(e) => {
+                        set("full_name", e.target.value);
+                        setConfirmedHomonym(false);
+                      }}
                     />
                   </Field>
                   <Field label="Apelido" id="preferred_name">
@@ -453,6 +483,47 @@ export function PersonFormDialog({
                     />
                   </Field>
                 </Row>
+                {matchingPeople.length > 0 && (
+                  <div className="space-y-2 rounded-md border border-border bg-card p-4 text-sm">
+                    <p role="status" className="font-medium">
+                      Já existe uma ficha com esse nome.
+                    </p>
+                    <ul className="space-y-1 text-muted-foreground">
+                      {matchingPeople.map((person) => (
+                        <li key={person.id}>
+                          {[
+                            person.full_name,
+                            person.relationship_to_proband,
+                            formatDateBR(person.birth_date) || person.birth_date_partial,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </li>
+                      ))}
+                    </ul>
+                    {onChooseExistingParent && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="min-h-11"
+                        onClick={() => {
+                          mutation.reset();
+                          onOpenChange(false);
+                          onChooseExistingParent();
+                        }}
+                      >
+                        Vincular pais existentes
+                      </Button>
+                    )}
+                    <label className="flex min-h-11 items-center gap-2">
+                      <Checkbox
+                        checked={confirmedHomonym}
+                        onCheckedChange={(checked) => setConfirmedHomonym(checked === true)}
+                      />
+                      Estou cadastrando outra pessoa com o mesmo nome
+                    </label>
+                  </div>
+                )}
                 {!fromClient && (
                   <Field label="Parentesco com o paciente-índice" id="relationship_to_proband">
                     <RelationshipCombobox
@@ -732,7 +803,11 @@ export function PersonFormDialog({
           <Button
             type="submit"
             form="person-form"
-            disabled={mutation.isPending || (linkedCreation && needsReplacement && !replaces)}
+            disabled={
+              mutation.isPending ||
+              needsHomonymConfirmation ||
+              (linkedCreation && needsReplacement && !replaces)
+            }
             variant="forest"
             size="lg"
           >

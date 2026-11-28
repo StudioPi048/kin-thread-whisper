@@ -2,7 +2,6 @@ import { invalidateCase } from "@/lib/clinical-intel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowDownUp } from "lucide-react";
 
 import {
   Sheet,
@@ -17,7 +16,10 @@ import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -61,6 +63,7 @@ const empty: FormState = {
   marriage_order: "",
   notes: "",
 };
+const emptyParentage = { childId: "", parentId: "" };
 
 export function RelationshipFormDialog({
   open,
@@ -74,12 +77,14 @@ export function RelationshipFormDialog({
 }: Props) {
   const qc = useQueryClient();
   const [v, setV] = useState<FormState>(empty);
+  const [parentage, setParentage] = useState(emptyParentage);
   const [confirmRemoval, setConfirmRemoval] = useState(false);
   const removalToAnnounce = useRef<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setConfirmRemoval(false);
+    setParentage(emptyParentage);
     if (editing) {
       const rec = editing as RelRow & { marriage_order?: number | null };
       setV({
@@ -239,9 +244,55 @@ export function RelationshipFormDialog({
   });
 
   const isParentLink = v.relationship_type === "parent";
-  const fromHint = isParentLink ? "Pai, mãe ou responsável" : "Primeira pessoa";
-  const toHint = isParentLink ? "Filho ou filha" : "Segunda pessoa";
   const pending = mutation.isPending || removal.isPending;
+  const fromId = isParentLink ? parentage.parentId : v.from_person_id;
+  const toId = isParentLink ? parentage.childId : v.to_person_id;
+  const selectedOnMap = persons.filter(
+    ({ id }) => id === v.from_person_id || id === v.to_person_id,
+  );
+  const changeChild = (childId: string) => {
+    const otherSelected = selectedOnMap.some(({ id }) => id === childId)
+      ? selectedOnMap.find(({ id }) => id !== childId)
+      : undefined;
+    setParentage({ childId, parentId: otherSelected?.id ?? "" });
+  };
+  const peopleFields = isParentLink
+    ? [
+        {
+          id: "geno-rel-child",
+          label: "Filho ou filha",
+          value: toId,
+          onChange: changeChild,
+          excludedId: "",
+          disabled: false,
+        },
+        {
+          id: "geno-rel-parent",
+          label: "Pai, mãe ou responsável",
+          value: fromId,
+          onChange: (parentId: string) => setParentage((state) => ({ ...state, parentId })),
+          excludedId: toId,
+          disabled: !toId,
+        },
+      ]
+    : [
+        {
+          id: "geno-rel-from",
+          label: "Primeira pessoa",
+          value: fromId,
+          onChange: (id: string) => setV((state) => ({ ...state, from_person_id: id })),
+          excludedId: "",
+          disabled: false,
+        },
+        {
+          id: "geno-rel-to",
+          label: "Segunda pessoa",
+          value: toId,
+          onChange: (id: string) => setV((state) => ({ ...state, to_person_id: id })),
+          excludedId: "",
+          disabled: false,
+        },
+      ];
 
   const personLabel = (person?: PersonRow) =>
     [
@@ -285,7 +336,7 @@ export function RelationshipFormDialog({
           </SheetTitle>
           <SheetDescription>
             {isParentLink
-              ? "Escolha as duas pessoas e confira a direção antes de abrir a revisão no mapa."
+              ? "Comece pela pessoa cuja filiação você quer definir."
               : "Escolha se deseja registrar uma filiação, união, irmandade ou vínculo afetivo."}
           </SheetDescription>
         </SheetHeader>
@@ -297,13 +348,14 @@ export function RelationshipFormDialog({
             onSubmit={(e) => {
               e.preventDefault();
               if (isParentLink && !editing) {
-                if (!v.from_person_id || !v.to_person_id || !v.qualifier) return;
-                if (v.from_person_id === v.to_person_id) {
-                  toast.error("Escolha duas pessoas diferentes.");
+                if (!fromId || !toId || fromId === toId || !v.qualifier) return;
+                if (
+                  !persons.some(({ id }) => id === fromId) ||
+                  !persons.some(({ id }) => id === toId)
+                )
                   return;
-                }
-                onReviewParentage(v.to_person_id, {
-                  parentId: v.from_person_id,
+                onReviewParentage(toId, {
+                  parentId: fromId,
                   kind: v.qualifier,
                   note: v.notes,
                 });
@@ -318,9 +370,14 @@ export function RelationshipFormDialog({
                 <Label htmlFor="geno-rel-type">Tipo de vínculo</Label>
                 <Select
                   value={v.relationship_type}
-                  onValueChange={(x) =>
-                    setV((p) => ({ ...p, relationship_type: x as RelationshipType, qualifier: "" }))
-                  }
+                  onValueChange={(x) => {
+                    setParentage(emptyParentage);
+                    setV((p) => ({
+                      ...p,
+                      relationship_type: x as RelationshipType,
+                      qualifier: "",
+                    }));
+                  }}
                 >
                   <SelectTrigger id="geno-rel-type">
                     <SelectValue />
@@ -330,7 +387,7 @@ export function RelationshipFormDialog({
                       .filter(({ value }) => !editing || value !== "parent")
                       .map((t) => (
                         <SelectItem key={t.value} value={t.value} className="font-bold">
-                          {t.label}
+                          {t.value === "parent" ? "Filiação" : t.label}
                         </SelectItem>
                       ))}
                   </SelectContent>
@@ -338,71 +395,55 @@ export function RelationshipFormDialog({
               </div>
 
               <div className="grid gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="geno-rel-from">{fromHint}</Label>
-                  <Select
-                    value={v.from_person_id}
-                    onValueChange={(x) => setV((p) => ({ ...p, from_person_id: x }))}
-                  >
-                    <SelectTrigger id="geno-rel-from">
-                      <SelectValue placeholder="Selecionar…" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {persons.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {personLabel(p)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="geno-rel-to">{toHint}</Label>
-                  <Select
-                    value={v.to_person_id}
-                    onValueChange={(x) => setV((p) => ({ ...p, to_person_id: x }))}
-                  >
-                    <SelectTrigger id="geno-rel-to">
-                      <SelectValue placeholder="Selecionar…" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {persons.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {personLabel(p)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                {peopleFields.map(({ id, label, value, onChange, excludedId, disabled }) => {
+                  const options = persons.filter((person) => person.id !== excludedId);
+                  const mapOptions = isParentLink
+                    ? selectedOnMap.filter((person) => person.id !== excludedId)
+                    : [];
+                  const otherOptions = options.filter(
+                    (person) => !mapOptions.some((selected) => selected.id === person.id),
+                  );
+                  return (
+                    <div key={id} className="space-y-2">
+                      <Label htmlFor={id}>{label}</Label>
+                      <Select value={value} onValueChange={onChange} disabled={disabled}>
+                        <SelectTrigger id={id}>
+                          <SelectValue
+                            placeholder={
+                              disabled ? "Escolha o filho ou a filha primeiro" : "Selecionar…"
+                            }
+                          />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {mapOptions.length > 0 && (
+                            <SelectGroup>
+                              <SelectLabel>Selecionados no mapa</SelectLabel>
+                              {mapOptions.map((p) => (
+                                <SelectItem key={p.id} value={p.id}>
+                                  {personLabel(p)}
+                                </SelectItem>
+                              ))}
+                            </SelectGroup>
+                          )}
+                          {mapOptions.length > 0 && otherOptions.length > 0 && <SelectSeparator />}
+                          {otherOptions.map((p) => (
+                            <SelectItem key={p.id} value={p.id}>
+                              {personLabel(p)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  );
+                })}
               </div>
 
-              {isParentLink && v.from_person_id && v.to_person_id && (
-                <div className="space-y-2 rounded-md border border-border bg-card p-3">
-                  <p className="text-sm">
-                    <strong>
-                      {personLabel(persons.find(({ id }) => id === v.from_person_id))}
-                    </strong>{" "}
-                    como genitor de{" "}
-                    <strong>{personLabel(persons.find(({ id }) => id === v.to_person_id))}</strong>
-                  </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="min-h-11"
-                    disabled={pending}
-                    onClick={() =>
-                      setV((state) => ({
-                        ...state,
-                        from_person_id: state.to_person_id,
-                        to_person_id: state.from_person_id,
-                      }))
-                    }
-                  >
-                    <ArrowDownUp className="size-4" /> Inverter direção da filiação
-                  </Button>
-                </div>
+              {isParentLink && fromId && toId && (
+                <p className="rounded-md border border-border bg-card p-3 text-sm">
+                  <strong>{personLabel(persons.find(({ id }) => id === toId))}</strong> fica como
+                  filho(a) de{" "}
+                  <strong>{personLabel(persons.find(({ id }) => id === fromId))}</strong>.
+                </p>
               )}
 
               {qualifierOptions.length > 0 && (
@@ -511,11 +552,7 @@ export function RelationshipFormDialog({
             form="rel-form"
             variant="forest"
             disabled={
-              pending ||
-              confirmRemoval ||
-              !v.from_person_id ||
-              !v.to_person_id ||
-              (isParentLink && !v.qualifier)
+              pending || confirmRemoval || !fromId || !toId || (isParentLink && !v.qualifier)
             }
           >
             {isParentLink ? "Revisar no mapa" : mutation.isPending ? "Salvando…" : "Salvar vínculo"}

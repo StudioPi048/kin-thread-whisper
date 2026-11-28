@@ -186,9 +186,10 @@ type QuickRelative = {
   expected: ReturnType<typeof parentageSnapshot>;
 };
 const quickRelativeChoices = [
-  { kind: "Pai", label: "Pai" },
-  { kind: "Mãe", label: "Mãe" },
-  { kind: "Filho(a)", label: "Filho ou filha" },
+  { kind: "Pai", label: "Vincular pais existentes", createNewParent: false },
+  { kind: "Pai", label: "Cadastrar novo pai", createNewParent: true },
+  { kind: "Mãe", label: "Cadastrar nova mãe", createNewParent: true },
+  { kind: "Filho(a)", label: "Filho ou filha", createNewParent: false },
 ] as const;
 type RelationshipSeed = {
   from?: string;
@@ -1157,10 +1158,16 @@ function GenogramCanvasInner({
   }, [data?.rels, focusRelationId, nodes, reviewParentagePersonId, rfInstance]);
 
   const [printOpen, setPrintOpen] = useState(false);
+  const openQuickParentage = useRef<(childId: string) => void>(() => {});
 
   const handleQuickAdd = useCallback(
-    (personId: string, kind: QuickRelative["kind"]) => {
-      if ((kind === "Pai" || kind === "Mãe") && hasArchivedParent(personId)) {
+    (personId: string, kind: QuickRelative["kind"], createNewParent = false) => {
+      const isParent = kind === "Pai" || kind === "Mãe";
+      if (isParent && !createNewParent) {
+        openQuickParentage.current(personId);
+        return;
+      }
+      if (isParent && hasArchivedParent(personId)) {
         toast.info("Restaure o genitor arquivado antes de registrar outro na filiação.", {
           action: { label: "Abrir arquivo", onClick: () => setArchiveOpen(true) },
         });
@@ -1201,7 +1208,8 @@ function GenogramCanvasInner({
               ...node,
               data: {
                 ...node.data,
-                onQuickAdd: (kind: QuickRelative["kind"]) => handleQuickAdd(node.id, kind),
+                onQuickAdd: (kind: QuickRelative["kind"], createNewParent?: boolean) =>
+                  handleQuickAdd(node.id, kind, createNewParent),
               },
             }
           : node,
@@ -1812,6 +1820,7 @@ function GenogramCanvasInner({
     opener?: HTMLElement,
     seed?: ProposedParentageLink,
     fromRoute = false,
+    confirmedParentIds?: ReadonlySet<string>,
   ) => {
     if (confirmParentage.isPending || undoParentage.isPending || !data || !renderGraph) return;
     if (!data.persons.some((person) => person.id === childId)) return;
@@ -1847,11 +1856,15 @@ function GenogramCanvasInner({
           ...getSuggestedParents(renderGraph.graph, childId),
         ];
     const candidates = new Map(current.map((parent) => [parent.personId, parent]));
+    for (const personId of confirmedParentIds ?? []) {
+      const parent = candidates.get(personId);
+      if (parent) candidates.set(personId, { ...parent, kind: "biological" });
+    }
     for (const parent of suggested) {
       if (!candidates.has(parent.personId)) {
         candidates.set(parent.personId, {
           personId: parent.personId,
-          kind: parent.kind,
+          kind: confirmedParentIds?.has(parent.personId) ? "biological" : parent.kind,
           notes: null,
         });
       }
@@ -1867,7 +1880,7 @@ function GenogramCanvasInner({
     const empty = { personId: "", kind: "" };
     confirmParentage.reset();
     reviewSavedRef.current = false;
-    setReviewDirty(Boolean(seed));
+    setReviewDirty(Boolean(seed || confirmedParentIds?.size));
     setParentageDraft({
       childId,
       current,
@@ -1886,6 +1899,10 @@ function GenogramCanvasInner({
     setFocusedPersonId(childId);
     setPanelOpen(true);
   };
+
+  useLayoutEffect(() => {
+    openQuickParentage.current = startParentageReview;
+  });
 
   function editRelationship(link: RelRow) {
     if (parentageDraft || connection) return;
@@ -1972,6 +1989,26 @@ function GenogramCanvasInner({
       return "Escolha um genitor para revisar a filiação.";
     return validateParentagePlan(parentageDraft.childId, proposal, data.rels);
   })();
+  const referenceId = renderGraph?.graph.probandId;
+  const referenceName = personName(persons.find((person) => person.id === referenceId));
+  const referenceParentsToConfirm =
+    referenceId && renderGraph
+      ? getResolvedParents(renderGraph.graph, referenceId).filter(({ kind }) => kind === "unknown")
+      : [];
+  const sharedReferenceParents = (childId: string, parents: readonly ParentageCandidate[]) => {
+    if (!referenceId || childId === referenceId || renderGraph?.graph.topRowIds.has(childId))
+      return [];
+    return referenceParentsToConfirm.filter(({ personId }) =>
+      parents.some((parent) => parent.personId === personId && parent.kind === "biological"),
+    );
+  };
+  const savedSharedParents =
+    confirmedParentage && renderGraph
+      ? sharedReferenceParents(
+          confirmedParentage.childId,
+          getResolvedParents(renderGraph.graph, confirmedParentage.childId),
+        )
+      : [];
   const recordedSource = parentageHistory.data?.[0];
   const reviewedPerson = persons.find((person) => person.id === reviewedChildId);
   const sourceStillApplies =
@@ -2054,21 +2091,17 @@ function GenogramCanvasInner({
       const second = renderGraph?.graph.persons.get(secondId);
       if (!first || !second) return;
 
-      let seed: RelationshipSeed = { from: firstId, to: secondId };
-      // Adjacent ancestral levels give the form a starting orientation. The form
-      // still lets the editor choose the type and reverse the direction.
-      const isAncestral = (lane: string) => lane !== "social" && lane !== "descendant";
-      if (
+      // Os níveis sugerem o tipo. A pessoa filha é escolhida no formulário.
+      const canSuggestParentage = (lane: string) => lane !== "social" && lane !== "descendant";
+      const suggestsParentage =
         Math.abs(first.generation - second.generation) === 1 &&
-        isAncestral(first.lane) &&
-        isAncestral(second.lane)
-      ) {
-        const [parent, child] =
-          first.generation > second.generation ? [first, second] : [second, first];
-        seed = { type: "parent", from: parent.id, to: child.id };
-      }
+        canSuggestParentage(first.lane) &&
+        canSuggestParentage(second.lane);
       setConnection(null);
-      setRelDialog({ open: true, seed });
+      setRelDialog({
+        open: true,
+        seed: { from: firstId, to: secondId, type: suggestsParentage ? "parent" : undefined },
+      });
     },
     [renderGraph],
   );
@@ -2432,13 +2465,13 @@ function GenogramCanvasInner({
                 if (creatingPerson) event.preventDefault();
               }}
             >
-              {quickRelativeChoices.map(({ kind, label }) => (
+              {quickRelativeChoices.map(({ kind, label, createNewParent }) => (
                 <DropdownMenuItem
-                  key={kind}
+                  key={label}
                   className="min-h-11 cursor-pointer"
                   onSelect={() => {
                     setMobileSheetOpen(false);
-                    handleQuickAdd(focusedPerson.id, kind);
+                    handleQuickAdd(focusedPerson.id, kind, createNewParent);
                   }}
                 >
                   {label}
@@ -2650,9 +2683,15 @@ function GenogramCanvasInner({
 
   const reviewPanel = parentageDraft && (
     <ParentageReviewPanel
+      key={parentageDraft.childId}
       draft={parentageDraft}
       people={qualifiedPersons}
       previousSource={previousSource}
+      sharedParentReviewName={
+        sharedReferenceParents(parentageDraft.childId, reviewParents(parentageDraft)).length
+          ? referenceName
+          : undefined
+      }
       error={confirmParentage.error?.message}
       validation={parentageValidation}
       pending={confirmParentage.isPending}
@@ -3081,6 +3120,25 @@ function GenogramCanvasInner({
                 </small>
               )}
             </span>
+            {referenceId && savedSharedParents.length > 0 && (
+              <Button
+                className="min-h-11 whitespace-normal"
+                size="sm"
+                variant="forest"
+                disabled={undoParentage.isPending}
+                onClick={(event) =>
+                  startParentageReview(
+                    referenceId,
+                    event.currentTarget,
+                    undefined,
+                    false,
+                    new Set(savedSharedParents.map(({ personId }) => personId)),
+                  )
+                }
+              >
+                Revisar filiação de {referenceName}
+              </Button>
+            )}
             <Button
               className="min-h-11"
               size="sm"
@@ -3635,6 +3693,9 @@ function GenogramCanvasInner({
         }
         allPersons={persons}
         onCreated={onCreated}
+        onChooseExistingParent={
+          quickRelative ? () => startParentageReview(quickRelative.personId) : undefined
+        }
       />
       <PersonFormDialog
         open={Boolean(editingPerson)}

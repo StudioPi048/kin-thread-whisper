@@ -529,8 +529,11 @@ export function buildLogicalGraph({
   for (const [id, p] of g.persons) {
     if (id === proband.id || indexAncestors.has(id) || indexDescendants.has(id)) continue;
     const qualifiers = siblings.get(id);
-    const shared = biologicalParents(getResolvedParents(g, id)).some((parent) =>
-      probandParents.has(parent.personId),
+    const parents = getResolvedParents(g, id);
+    const bloodParents = biologicalParents(parents);
+    const shared = bloodParents.some((parent) => probandParents.has(parent.personId));
+    const confirmedBlood = [...(qualifiers ?? [])].some(
+      (qualifier) => qualifier === "biological" || qualifier === "twin" || qualifier === "half",
     );
     const bloodTag = p.row.relationship_to_proband
       ?.normalize("NFD")
@@ -538,15 +541,22 @@ export function buildLogicalGraph({
       .trim()
       .toLowerCase();
     const declaredBlood =
+      confirmedBlood ||
       /^(?:irmao? (?:biologic[oa]|de sangue)(?: (?:do consultante|do consulente|do paciente))?|mei[oa][ -]irmao? (?:patern[oa]|matern[oa]|de pai|de mae))$/.test(
         bloodTag ?? "",
-      ) || [...(qualifiers ?? [])].some((q) => q === "biological" || q === "twin" || q === "half");
+      );
     if (declaredBlood && qualifiers?.has("adoptive")) {
       warn(id, "a irmandade está registrada como biológica e adotiva. Confira os vínculos.");
       if (!shared) continue;
     }
-    const parents = getResolvedParents(g, id);
-    if (shared || (declaredBlood && parents.length === 0 && !childrenWithRecords.has(id))) {
+    const incompatibleParents = probandParents.size === 2 && bloodParents.length === 2 && !shared;
+    const confirmedWithoutConflict =
+      confirmedBlood && !incompatibleParents && !invalidChildren.has(id) && !cyclic.has(id);
+    if (
+      shared ||
+      confirmedWithoutConflict ||
+      (declaredBlood && parents.length === 0 && !childrenWithRecords.has(id))
+    ) {
       g.topRowIds.add(id);
       if (parents.length === 0)
         warn(id, "irmandade declarada. Informe os pais conhecidos para conectar a filiação.");

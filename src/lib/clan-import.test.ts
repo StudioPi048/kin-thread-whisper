@@ -15,6 +15,32 @@ describe("importação da planilha", () => {
     expect(m.relationship).toBe(0);
     expect(m.birth).toBe(2);
   });
+  it("importa parentesco e observações do modelo descritivo, com ordinais escritos", () => {
+    const mapping = autoMap([
+      "NOME",
+      "descrever o PARENTESCO",
+      "ordem de nascimento",
+      "observações sobre esta pessoa (CARACTERÍSTICAS, EVENTOS TRAUMÁTICOS, PERDAS, TRAUMAS, acidentes, ETC). Quanto mais informação melhor",
+    ]);
+    const [first, second, third, relative] = analyzeImport(
+      [
+        ["Ada", "Mãe", "primogênita", "Observação fictícia"],
+        ["Rui", "Pai", "Segundo filho"],
+        ["Lia", "Irmã(o)", "3ª"],
+        ["Caio", "Irmã(o)", "mais novo"],
+      ],
+      mapping,
+    );
+
+    expect(first.record).toMatchObject({
+      relationship_to_proband: "Mãe",
+      birth_order: 1,
+      notes: "Observação fictícia",
+    });
+    expect(second.record?.birth_order).toBe(2);
+    expect(third.record?.birth_order).toBe(3);
+    expect(relative.status).toBe("error");
+  });
   it("erros por linha, sem descartar as válidas", () => {
     const m = autoMap(["Nome", "Parentesco", "Nascimento"]);
     const r = analyzeImport(
