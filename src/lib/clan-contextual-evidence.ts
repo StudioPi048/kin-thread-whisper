@@ -9,6 +9,7 @@ import type { LogicalGraph } from "./geno/build";
 export function readClanContextualEvidence(
   people: readonly ClanObservationPerson[],
   graph: LogicalGraph,
+  siblingBlocks: readonly ClanContextualRelation[] = [],
 ): ClanContextualRelation[] {
   const fromNotes = extractClanObservationKinship(people).map((item) => ({
     ...item,
@@ -32,8 +33,20 @@ export function readClanContextualEvidence(
     evidence: { ...item.evidence, text: rolesByPerson.get(item.evidence.personKey) ?? "" },
     field: "Parentesco",
   }));
+  const fromStatements = [...fromRoles, ...explicitRoles, ...fromNotes].map((item) => ({
+    ...item,
+    evidence: [
+      {
+        line:
+          item.evidence.line === undefined
+            ? item.field
+            : `${item.field} · linha ${item.evidence.line}`,
+        text: item.evidence.text,
+      },
+    ],
+  }));
   const grouped = new Map<string, ClanContextualRelation[]>();
-  for (const item of [...fromRoles, ...explicitRoles, ...fromNotes]) {
+  for (const item of [...fromStatements, ...siblingBlocks]) {
     if (!graph.persons.has(item.fromKey) || !graph.persons.has(item.toKey)) continue;
     const [fromKey, toKey] =
       item.type === "parent" ? [item.fromKey, item.toKey] : [item.fromKey, item.toKey].sort();
@@ -41,22 +54,16 @@ export function readClanContextualEvidence(
     const kind = item.kind && item.kind !== "unknown" ? item.kind : null;
     const id = `${pair}:${kind ?? "unknown"}`;
     const group = grouped.get(pair) ?? [];
-    const evidence = {
-      line:
-        item.evidence.line === undefined
-          ? item.field
-          : `${item.field} · linha ${item.evidence.line}`,
-      text: item.evidence.text,
-    };
     const current = group.find((proposal) => proposal.id === id);
     if (current) {
-      if (
-        !current.evidence.some(
-          (source) => source.line === evidence.line && source.text === evidence.text,
-        )
-      )
-        current.evidence = [...current.evidence, evidence];
-    } else group.push({ id, type: item.type, fromKey, toKey, kind, evidence: [evidence] });
+      const extra = item.evidence.filter(
+        (evidence) =>
+          !current.evidence.some(
+            (source) => source.line === evidence.line && source.text === evidence.text,
+          ),
+      );
+      current.evidence = [...current.evidence, ...extra];
+    } else group.push({ id, type: item.type, fromKey, toKey, kind, evidence: item.evidence });
     grouped.set(pair, group);
   }
 

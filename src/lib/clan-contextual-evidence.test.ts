@@ -62,4 +62,29 @@ describe("leitura conjunta da planilha do clã", () => {
       evidence: [{ line: "Observações · linha 9", text: "Lara Exemplo é filha de Rui Exemplo" }],
     });
   });
+
+  it("reúne as origens quando a nota e o bloco citam a mesma irmandade", () => {
+    const { people, graph, child, parent } = reviewSample();
+    people[1].notes = "Lara Exemplo é irmã de Rui Exemplo.";
+    const result = readClanContextualEvidence(people, graph, [
+      {
+        id: "block-example",
+        type: "sibling",
+        fromKey: parent.id,
+        toKey: child.id,
+        kind: null,
+        evidence: [
+          { line: "Referência do bloco · linha 2", text: "Rui Exemplo" },
+          { line: "Bloco de irmãos · linha 3", text: "irmãos" },
+        ],
+      },
+    ]);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ type: "sibling", kind: null });
+    expect(result[0].evidence.map(({ line }) => line)).toEqual([
+      "Observações · linha 3",
+      "Referência do bloco · linha 2",
+      "Bloco de irmãos · linha 3",
+    ]);
+  });
 });

@@ -79,6 +79,7 @@ import { OfficialClanImportPreview } from "./official-clan-import-preview";
 import { getOfficialClanImportKeys, planOfficialClanPeople } from "@/lib/official-clan-workbook";
 import { readClanContextualEvidence } from "@/lib/clan-contextual-evidence";
 import { planClanContextualWrites } from "@/lib/clan-contextual-writes";
+import { proposeClanSiblingBlocks } from "@/lib/clan-sibling-blocks";
 import { relationshipQualifiers } from "@/lib/genogram";
 import {
   DropdownMenu,
@@ -233,6 +234,30 @@ function planOfficialImport({
     archivedRelationships: snapshot.archivedRelationships,
   });
   const graph = buildLogicalGraph({ ...topology, probandId: proband?.id });
+  // Use source rows before drawing proposals. Rows whose identity is unresolved
+  // stay in the sequence but are never eligible as reference persons.
+  const sources = new Map<string, ImportRowResult>();
+  for (const row of preview.rows) {
+    const source = byLine.get(row.line);
+    if (source?.record && ["include", "update", "keep"].includes(row.state))
+      sources.set(row.key, source);
+  }
+  const nameKey = (name: string) =>
+    name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim().replace(/\s+/g, " ");
+  if (proband && !sources.has(proband.id)) {
+    const reference = analysis.filter(
+      (row) =>
+        row.sourceConsultante &&
+        row.sourceName &&
+        nameKey(row.sourceName) === nameKey(proband.full_name),
+    );
+    if (reference.length === 1) sources.set(proband.id, reference[0]);
+  }
+  const keyByLine = new Map([...sources].map(([key, row]) => [row.line, key]));
+  const blockProposals = proposeClanSiblingBlocks(analysis, keyByLine);
+  const blockAnchors = new Map(
+    blockProposals.map(({ fromKey, toKey }) => [toKey, graph.persons.get(fromKey)?.row]),
+  );
   const referenceBiologicalParents = new Set(
     (proband ? getResolvedParents(graph, proband.id) : [])
       .filter(({ kind }) => kind === "biological")
@@ -252,6 +277,7 @@ function planOfficialImport({
         ? graph.persons.get(row.key)
         : undefined;
     const mapped = Boolean(person);
+    const blockAnchor = blockAnchors.get(row.key);
     const isBiologicalSibling = mapped && graph.topRowIds.has(row.key);
     const parents = mapped ? parentSummary(graph, row.key) : null;
     const biologicalParents = parents?.parents.filter(({ kind }) => kind === "biological");
@@ -266,6 +292,7 @@ function planOfficialImport({
       row.key !== proband.id &&
       role &&
       needsClanSiblingReference(role) &&
+      (!blockAnchor || blockAnchor.id === proband.id) &&
       !incompatibleParentage &&
       !isBiologicalSibling &&
       !snapshot.relationships.some(
@@ -293,48 +320,36 @@ function planOfficialImport({
     const parentNames = parents?.names.join(" e ");
     const registeredParentage = parents?.parents.every(({ source }) => source === "explicit");
     const familyWarnings = mapped ? warnings.get(row.key) : undefined;
+    const hasSiblingReference = siblingConfirmed || Boolean(blockAnchor);
     return {
       ...row,
       metadata: role ?? undefined,
-      messages: siblingConfirmed
-        ? row.messages.filter((message) => !message.startsWith("Irmão de quem?"))
-        : row.messages,
+      messages: [
+        ...row.messages.filter(
+          (message) => !hasSiblingReference || !message.startsWith("Irmão de quem?"),
+        ),
+        ...(blockAnchor ? [`Referência do bloco de irmãos · ${blockAnchor.full_name}`] : []),
+      ],
       siblingEligible,
       siblingConfirmed,
       parentSummary: parentNames
         ? `${registeredParentage ? "Filiação registrada" : "Filiação sugerida"} · ${parentNames}`
         : undefined,
-      familyWarnings: siblingConfirmed
+      familyWarnings: hasSiblingReference
         ? [
             ...(familyWarnings ?? []).filter(
               (message) =>
                 !message.startsWith("confirme a natureza da irmandade") &&
                 !message.startsWith("sem ligação confirmada com a árvore"),
             ),
-            ...(!parentNames ? ["Confira os genitores conhecidos na ficha após importar."] : []),
+            ...(siblingConfirmed && !parentNames
+              ? ["Confira os genitores conhecidos na ficha após importar."]
+              : []),
           ]
         : familyWarnings,
     };
   });
-  // Build the context from the whole confirmed roster before proposing any writes.
   // Filled dossier fields remain untouched, even when the sheet uses a clearer label.
-  const sources = new Map<string, ImportRowResult>();
-  for (const row of preview.rows) {
-    const source = byLine.get(row.line);
-    if (source?.record && ["include", "update", "keep"].includes(row.state))
-      sources.set(row.key, source);
-  }
-  const nameKey = (name: string) =>
-    name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim().replace(/\s+/g, " ");
-  if (proband && !sources.has(proband.id)) {
-    const reference = analysis.filter(
-      (row) =>
-        row.sourceConsultante &&
-        row.sourceName &&
-        nameKey(row.sourceName) === nameKey(proband.full_name),
-    );
-    if (reference.length === 1) sources.set(proband.id, reference[0]);
-  }
   const contextualPeople = relatives.flatMap((person) => {
     if (!person.full_name.trim()) return [];
     const source = sources.get(person.id);
@@ -374,6 +389,7 @@ function planOfficialImport({
   const proposed = readClanContextualEvidence(
     [...contextualPeople, ...unassignedObservations],
     roleGraph,
+    blockProposals,
   );
   const contextual = planClanContextualWrites({
     plan: preview.plan,
