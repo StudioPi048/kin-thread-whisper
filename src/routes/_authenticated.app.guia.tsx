@@ -90,7 +90,8 @@ const TASKS: Task[] = [
     title: "Importar a planilha do clã",
     steps: [
       "Na aba Planilha, use “Importar CSV/XLSX” e escolha o arquivo. A planilha familiar de uma aba pode ser usada como está.",
-      "Na prévia, confira os parentescos, as pendências de data e as possíveis correspondências com fichas existentes.",
+      "Na prévia do modelo de uma aba, confira as conexões propostas a partir dos parentescos e das observações. Abra a origem de cada proposta e selecione as que deseja gravar.",
+      "Confira também as pendências de data e as possíveis correspondências com fichas existentes.",
       "Acrescente ou atualize familiares pela prévia. A opção de substituição aparece quando os vínculos existentes permitem. O cadastro do consultante é preservado.",
       "A gravação é tudo-ou-nada: se falhar, a planilha anterior permanece intacta.",
     ],

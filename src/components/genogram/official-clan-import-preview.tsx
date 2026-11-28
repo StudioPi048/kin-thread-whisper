@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { formatDateBR } from "@/lib/genogram";
+import { Button } from "@/components/ui/button";
 import { ClanImportRow } from "./clan-workbook-preview";
 
 const labels = {
@@ -31,6 +32,15 @@ export interface OfficialClanImportPreviewRow {
   familyWarnings?: string[];
 }
 
+export interface OfficialClanConnection {
+  id: string;
+  description: string;
+  nature: string;
+  evidence: readonly { line: number | string; text: string }[];
+  state: "available" | "selected" | "existing" | "blocked";
+  reason: string | null;
+}
+
 interface Props {
   rows: OfficialClanImportPreviewRow[];
   consultanteName?: string;
@@ -41,6 +51,9 @@ interface Props {
   linkedCount: number;
   pendingCount: number;
   skippedPlaceholders: number;
+  connections: OfficialClanConnection[];
+  acceptedConnections: ReadonlySet<string>;
+  onConnectionsChange: (next: Set<string>) => void;
 }
 
 export function OfficialClanImportPreview({
@@ -53,12 +66,25 @@ export function OfficialClanImportPreview({
   linkedCount,
   pendingCount,
   skippedPlaceholders,
+  connections,
+  acceptedConnections,
+  onConnectionsChange,
 }: Props) {
   const reviewTitleId = useId();
   const family = rows.filter((row) => row.state !== "skip" || choices[String(row.line)]);
   const decisions: OfficialClanImportPreviewRow[] = [];
   const followUp: OfficialClanImportPreviewRow[] = [];
   const remaining: OfficialClanImportPreviewRow[] = [];
+  const compatible = connections.filter(
+    ({ state }) => state === "available" || state === "selected",
+  );
+
+  function toggleConnection(id: string, checked: boolean) {
+    const next = new Set(acceptedConnections);
+    if (checked) next.add(id);
+    else next.delete(id);
+    onConnectionsChange(next);
+  }
 
   for (const row of family) {
     if (
@@ -168,6 +194,97 @@ export function OfficialClanImportPreview({
             ? "1 linha de modelo sem nome foi ignorada."
             : `${skippedPlaceholders} linhas de modelo sem nome foram ignoradas.`}
         </p>
+      )}
+      {connections.length > 0 && (
+        <details
+          className="rounded-md border border-border bg-surface-document px-3 pb-2"
+          open={connections.length <= 8 ? true : undefined}
+        >
+          <summary className="min-h-11 cursor-pointer content-center font-semibold text-ink">
+            Conexões lidas na planilha ({connections.length})
+          </summary>
+          <p className="text-muted-foreground">
+            Confira as pessoas e a origem de cada proposta. A importação grava os vínculos que você
+            selecionar.
+          </p>
+          <div className="my-2 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11 whitespace-normal"
+              disabled={pending || !compatible.some(({ state }) => state === "available")}
+              onClick={() => onConnectionsChange(new Set(compatible.map(({ id }) => id)))}
+            >
+              Selecionar conexões compatíveis
+            </Button>
+            {acceptedConnections.size > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="min-h-11"
+                disabled={pending}
+                onClick={() => onConnectionsChange(new Set())}
+              >
+                Limpar seleção
+              </Button>
+            )}
+          </div>
+          <ul className="divide-y divide-border rounded-md border border-border">
+            {connections.map((item) => {
+              const checked = acceptedConnections.has(item.id);
+              const selectable = item.state === "available" || item.state === "selected" || checked;
+              return (
+                <li key={item.id} className="min-w-0 space-y-1 p-3 [overflow-wrap:anywhere]">
+                  {selectable ? (
+                    <label className="flex min-h-11 items-start gap-3 font-medium text-ink">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 size-5 shrink-0 accent-forest focus-visible:ring-2 focus-visible:ring-ring"
+                        checked={checked}
+                        disabled={pending}
+                        onChange={(event) => toggleConnection(item.id, event.target.checked)}
+                      />
+                      <span>{item.description}</span>
+                    </label>
+                  ) : (
+                    <p className="font-medium text-ink">
+                      {item.description}{" "}
+                      <span className="font-normal">
+                        · {item.state === "existing" ? "Já registrado" : "Conferir"}
+                      </span>
+                    </p>
+                  )}
+                  <p className="text-muted-foreground">{item.nature}</p>
+                  {item.reason && (
+                    <p
+                      className={
+                        item.state === "blocked" ? "text-clinical-warning" : "text-muted-foreground"
+                      }
+                    >
+                      {item.reason}
+                    </p>
+                  )}
+                  <details>
+                    <summary className="min-h-11 cursor-pointer content-center text-forest">
+                      Ver origem na planilha
+                    </summary>
+                    {item.evidence.map(({ line, text }, index) => (
+                      <p
+                        key={`${line}-${index}`}
+                        className="border-l border-border pl-2 text-muted-foreground"
+                      >
+                        <span className="font-medium">
+                          {typeof line === "number" ? `Linha ${line}` : line}
+                        </span>{" "}
+                        · {text}
+                      </p>
+                    ))}
+                  </details>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
       )}
       {decisions.length > 0 && (
         <section aria-labelledby={reviewTitleId} className="grid gap-2">

@@ -77,6 +77,9 @@ import {
 import { ClanImportRow, ClanSheetSelect, ClanWorkbookPreview } from "./clan-workbook-preview";
 import { OfficialClanImportPreview } from "./official-clan-import-preview";
 import { getOfficialClanImportKeys, planOfficialClanPeople } from "@/lib/official-clan-workbook";
+import { readClanContextualEvidence } from "@/lib/clan-contextual-evidence";
+import { planClanContextualWrites } from "@/lib/clan-contextual-writes";
+import { relationshipQualifiers } from "@/lib/genogram";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -95,6 +98,7 @@ type Person = Tables<"genogram_persons">;
 type WorkbookSnapshot = Pick<ClinicalIntelData, "persons" | "relationships"> & {
   reviews: WorkbookParentageReview[];
 };
+type OfficialWorkbookSnapshot = ClinicalIntelData & Pick<WorkbookSnapshot, "reviews">;
 
 async function readWorkbookSnapshot(clientId: string): Promise<WorkbookSnapshot> {
   const { data, error } = await supabase.rpc("get_clan_workbook_snapshot", {
@@ -195,13 +199,15 @@ function planOfficialImport({
   snapshot,
   choices,
   siblingLines,
+  acceptedConnections,
 }: {
   clientId: string;
   analysis: ImportRowResult[];
   keys: ReadonlyMap<number, string>;
-  snapshot: ClinicalIntelData;
+  snapshot: OfficialWorkbookSnapshot;
   choices: Record<string, string>;
   siblingLines: ReadonlySet<number>;
+  acceptedConnections: ReadonlySet<string>;
 }) {
   const preview = planOfficialClanPeople({
     analysis,
@@ -310,15 +316,110 @@ function planOfficialImport({
         : familyWarnings,
     };
   });
+  // Build the context from the whole confirmed roster before proposing any writes.
+  // Filled dossier fields remain untouched, even when the sheet uses a clearer label.
+  const sources = new Map<string, ImportRowResult>();
+  for (const row of preview.rows) {
+    const source = byLine.get(row.line);
+    if (source?.record && ["include", "update", "keep"].includes(row.state))
+      sources.set(row.key, source);
+  }
+  const nameKey = (name: string) =>
+    name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim().replace(/\s+/g, " ");
+  if (proband && !sources.has(proband.id)) {
+    const reference = analysis.filter(
+      (row) =>
+        row.sourceConsultante &&
+        row.sourceName &&
+        nameKey(row.sourceName) === nameKey(proband.full_name),
+    );
+    if (reference.length === 1) sources.set(proband.id, reference[0]);
+  }
+  const contextualPeople = relatives.flatMap((person) => {
+    if (!person.full_name.trim()) return [];
+    const source = sources.get(person.id);
+    return [
+      {
+        key: person.id,
+        name: source?.sourceName || person.full_name,
+        role: person.is_proband
+          ? "Consulente"
+          : source?.sourceRelationship || person.relationship_to_proband,
+        line: source?.line,
+        notes: source?.sourceObservation,
+        isProband: person.is_proband,
+      },
+    ];
+  });
+  const byKey = new Map(contextualPeople.map((person) => [person.key, person]));
+  const roleGraph = buildLogicalGraph({
+    ...topology,
+    persons: topology.persons.map((person) => ({
+      ...person,
+      relationship_to_proband: byKey.get(person.id)?.role ?? person.relationship_to_proband,
+    })),
+    probandId: proband?.id,
+  });
+  const usedSourceLines = new Set([...sources.values()].map(({ line }) => line));
+  // An unassigned observation can still explicitly name both endpoints.
+  // It has no subject for phrases like “Pai: nome”.
+  const unassignedObservations = analysis.flatMap((row) =>
+    row.sourceObservation &&
+    !row.sourceConsultante &&
+    !usedSourceLines.has(row.line) &&
+    choices[row.line] !== "skip"
+      ? [{ key: `observation:${row.line}`, name: "", line: row.line, notes: row.sourceObservation }]
+      : [],
+  );
+  const proposed = readClanContextualEvidence(
+    [...contextualPeople, ...unassignedObservations],
+    roleGraph,
+  );
+  const contextual = planClanContextualWrites({
+    plan: preview.plan,
+    proposed,
+    accepted: acceptedConnections,
+    people: [...snapshot.persons, ...(snapshot.archivedPersons ?? [])],
+    relationships: topology.rels,
+    latestReviews: snapshot.reviews,
+  });
+  const decisions = new Map(contextual.decisions.map((decision) => [decision.id, decision]));
+  const connections = proposed.flatMap((proposal) => {
+    const decision = decisions.get(proposal.id);
+    const from = byKey.get(proposal.fromKey)?.name;
+    const to = byKey.get(proposal.toKey)?.name;
+    if (!decision || !from || !to) return [];
+    const description =
+      proposal.type === "parent"
+        ? `${from} é genitor(a) de ${to}`
+        : `${from} e ${to} · ${proposal.type === "sibling" ? "Irmandade" : "União"}`;
+    return [
+      {
+        ...decision,
+        description,
+        nature:
+          relationshipQualifiers[proposal.type].find(({ value }) => value === proposal.kind)
+            ?.label ?? "Natureza por confirmar",
+        evidence: proposal.evidence,
+      },
+    ];
+  });
   return {
     ...preview,
     rows,
-    actionable: preview.actionable || preview.plan.links.length > 0,
+    plan: contextual.plan,
+    connections,
+    contextualBlocking: contextual.blocking,
+    actionable:
+      preview.actionable ||
+      contextual.plan.links.length > 0 ||
+      contextual.plan.parentages.length > 0,
     consultanteName: proband?.full_name,
     linkedCount: rows.filter(({ parentSummary }) => parentSummary).length,
     pendingCount: rows.filter(({ familyWarnings }) => familyWarnings?.length).length,
     skippedPlaceholders: analysis.filter(
-      ({ status, sourceRelationship }) => status === "skip" && sourceRelationship,
+      ({ status, sourceRelationship, sourceName, sourceConsultante }) =>
+        status === "skip" && sourceRelationship && !sourceName && !sourceConsultante,
     ).length,
   };
 }
@@ -722,11 +823,12 @@ export function ClanSpreadsheet({
     linkSheet: string;
     mapping: Mapping;
     snapshot?: WorkbookSnapshot;
-    officialSnapshot?: ClinicalIntelData;
+    officialSnapshot?: OfficialWorkbookSnapshot;
     officialKeys: Map<string, ReadonlyMap<number, string>>;
   } | null>(null);
   const [identityChoices, setIdentityChoices] = useState<Record<string, string>>({});
   const [officialSiblingLines, setOfficialSiblingLines] = useState<Set<number>>(new Set());
+  const [acceptedConnections, setAcceptedConnections] = useState<Set<string>>(new Set());
   const [replaceParentage, setReplaceParentage] = useState(false);
   const [importReplace, setImportReplace] = useState(false);
   const [importDuplicates, setImportDuplicates] = useState(false);
@@ -746,6 +848,7 @@ export function ClanSpreadsheet({
             snapshot: importPreview.officialSnapshot,
             choices: identityChoices,
             siblingLines: officialSiblingLines,
+            acceptedConnections,
           })
         : null,
     [
@@ -755,6 +858,7 @@ export function ClanSpreadsheet({
       officialAnalysis,
       identityChoices,
       officialSiblingLines,
+      acceptedConnections,
     ],
   );
   const selectedLinkSheet = importPreview?.sheets.find(
@@ -828,7 +932,7 @@ export function ClanSpreadsheet({
         `${officialPreview.counts.include} novas`,
         `${officialPreview.counts.update} a completar`,
         `${officialPreview.counts.keep} mantidas`,
-        `${officialPreview.plan.links.length} irmandades confirmadas`,
+        `${officialPreview.plan.links.length} vínculos e ${officialPreview.plan.parentages.length} filiações a gravar`,
       ].join(" · ")
     : workbookPreview
       ? [
@@ -841,9 +945,11 @@ export function ClanSpreadsheet({
   const importBlock = officialPreview
     ? officialPreview.blocking
       ? "Confira as correspondências ou ignore as linhas que precisam de revisão."
-      : !officialPreview.actionable
-        ? "Nenhuma alteração para gravar."
-        : null
+      : officialPreview.contextualBlocking
+        ? "Revise ou desmarque as conexões em conflito antes de importar."
+        : !officialPreview.actionable
+          ? "Nenhuma alteração para gravar."
+          : null
     : workbookPreview
       ? workbookPreview.blocking
         ? "Resolva as correspondências e os erros de pessoas ou vínculos."
@@ -877,7 +983,13 @@ export function ClanSpreadsheet({
     relationships,
     toImport,
   ]);
-  const readOfficialSnapshot = () => qc.fetchQuery({ ...familyQuery, staleTime: 0 });
+  const readOfficialSnapshot = async (): Promise<OfficialWorkbookSnapshot> => {
+    const [currentFamily, workbook] = await Promise.all([
+      qc.fetchQuery({ ...familyQuery, staleTime: 0 }),
+      readWorkbookSnapshot(clientId),
+    ]);
+    return { ...currentFamily, reviews: workbook.reviews };
+  };
   const confirmImport = useMutation({
     mutationFn: async () => {
       await queueRef.current!.flush();
@@ -897,6 +1009,7 @@ export function ClanSpreadsheet({
                 snapshot: latest.officialSnapshot,
                 choices: identityChoices,
                 siblingLines: officialSiblingLines,
+                acceptedConnections,
               })
             : latest.snapshot &&
               planClanWorkbook({
@@ -912,10 +1025,14 @@ export function ClanSpreadsheet({
         if (
           !current ||
           current.blocking ||
+          ("contextualBlocking" in current && current.contextualBlocking) ||
           !current.actionable ||
           JSON.stringify(current.plan) !== JSON.stringify(planned.plan)
         ) {
-          if (officialKeys) setOfficialSiblingLines(new Set());
+          if (officialKeys) {
+            setOfficialSiblingLines(new Set());
+            setAcceptedConnections(new Set());
+          }
           setImportPreview((previous) => previous && { ...previous, ...latest });
           throw new Error(
             "A família mudou desde a prévia. Confira as pessoas, os vínculos e as revisões antes de confirmar.",
@@ -929,7 +1046,10 @@ export function ClanSpreadsheet({
         });
         if (error) {
           if (error.code === "40001") {
-            if (officialKeys) setOfficialSiblingLines(new Set());
+            if (officialKeys) {
+              setOfficialSiblingLines(new Set());
+              setAcceptedConnections(new Set());
+            }
             const refreshed = await (
               officialKeys
                 ? readOfficialSnapshot().then((officialSnapshot) => ({ officialSnapshot }))
@@ -981,6 +1101,7 @@ export function ClanSpreadsheet({
       setImportReplace(false);
       setImportDuplicates(false);
       setOfficialSiblingLines(new Set());
+      setAcceptedConnections(new Set());
     },
     onError: (e) =>
       toast.error(
@@ -1005,6 +1126,7 @@ export function ClanSpreadsheet({
       setIdentityChoices({});
       setReplaceParentage(false);
       setOfficialSiblingLines(new Set());
+      setAcceptedConnections(new Set());
       const reviewSheets = sheets.filter(isClanParentageSheet);
       if (reviewSheets.length > 1)
         throw new Error("Inclua somente uma aba de revisões de filiação.");
@@ -1700,7 +1822,7 @@ export function ClanSpreadsheet({
             </DialogTitle>
             <DialogDescription>
               {officialPreview
-                ? "Reconhecemos o modelo oficial de uma aba. Confira as fichas e os vínculos sugeridos."
+                ? "A prévia cruza as fichas, os parentescos e as observações de toda a aba."
                 : structuredImport
                   ? "Revise as pessoas e os vínculos que serão gravados no dossiê."
                   : "Confira as colunas e as sugestões. A planilha com IDs também permite importar vínculos."}
@@ -1724,6 +1846,7 @@ export function ClanSpreadsheet({
                     if (!people) return;
                     setIdentityChoices({});
                     setOfficialSiblingLines(new Set());
+                    setAcceptedConnections(new Set());
                     setImportReplace(false);
                     setReplaceParentage(false);
                     setImportPreview({ ...importPreview, people, mapping: autoMap(people.header) });
@@ -1773,6 +1896,7 @@ export function ClanSpreadsheet({
                 choices={identityChoices}
                 onChoice={(line, choice) => {
                   setIdentityChoices((previous) => ({ ...previous, [line]: choice }));
+                  setAcceptedConnections(new Set());
                   setOfficialSiblingLines((previous) => {
                     const next = new Set(previous);
                     next.delete(line);
@@ -1791,6 +1915,9 @@ export function ClanSpreadsheet({
                 linkedCount={officialPreview.linkedCount}
                 pendingCount={officialPreview.pendingCount}
                 skippedPlaceholders={officialPreview.skippedPlaceholders}
+                connections={officialPreview.connections}
+                acceptedConnections={acceptedConnections}
+                onConnectionsChange={setAcceptedConnections}
               />
             )}
             {importPreview && !structuredImport && !officialPreview && (

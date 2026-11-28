@@ -239,6 +239,9 @@ export interface ImportRowResult {
   messages: string[];
   record: ImportRecord | null;
   sourceRelationship?: string;
+  sourceName?: string;
+  sourceObservation?: string;
+  sourceConsultante?: boolean;
 }
 export interface ImportRecord {
   full_name: string;
@@ -327,6 +330,11 @@ function analyzeClanRows(
       return { line, status: "skip", messages: ["Linha vazia"], record: null };
 
     const rawRelationship = get(r, "relationship");
+    const name = get(r, "full_name");
+    const rawObservation = get(r, "notes");
+    const source = official
+      ? { sourceRelationship: rawRelationship, sourceName: name, sourceObservation: rawObservation }
+      : {};
     const ambiguousSibling =
       needsClanSiblingReference(rawRelationship) &&
       (official || norm(rawRelationship) !== "irma(o)");
@@ -337,13 +345,14 @@ function analyzeClanRows(
     const relCanonical = rel ? smartNormalizeRelationship(rel) : null;
     if (relCanonical === "Consulente")
       return {
+        ...source,
+        ...(official ? { sourceConsultante: true } : {}),
         line,
         status: "skip",
         messages: ["Cliente vem do cadastro — linha ignorada"],
         record: null,
       };
 
-    const name = get(r, "full_name");
     if (
       official &&
       !name &&
@@ -351,9 +360,9 @@ function analyzeClanRows(
       r.every((cell, column) => column === mapping.relationship || !String(cell ?? "").trim())
     )
       return {
+        ...source,
         line,
         status: "skip",
-        sourceRelationship: rawRelationship,
         messages: [
           "Espaço reservado para um familiar. Preencha o nome quando houver identificação.",
         ],
@@ -427,11 +436,11 @@ function analyzeClanRows(
 
     if (messages.length)
       return {
+        ...source,
         line,
         status: "error",
         messages,
         record: null,
-        ...(official ? { sourceRelationship: rawRelationship } : {}),
       };
 
     const k = key(name, birth);
@@ -455,15 +464,16 @@ function analyzeClanRows(
       vices: get(r, "vices") || null,
       temperament: get(r, "temperament") || null,
       birth_order: birthOrder,
-      notes: [get(r, "notes"), ...sourceNotes].filter(Boolean).join("\n") || null,
+      notes: [rawObservation, ...sourceNotes].filter(Boolean).join("\n") || null,
     };
     if (dup)
       return {
+        ...source,
         line,
         status: "duplicate",
         messages: ["Possível duplicidade (mesmo nome e nascimento)", ...warnings],
         record,
       };
-    return { line, status: "ok", messages: warnings, record };
+    return { ...source, line, status: "ok", messages: warnings, record };
   });
 }
