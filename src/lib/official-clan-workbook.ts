@@ -225,12 +225,12 @@ export function planOfficialClanPeople({
       canCreate: false,
       personId: null,
     };
-    if (!record) return { row };
     if (choice === "skip") {
       row.state = "skip";
       row.messages.push("Linha ignorada nesta importação.");
       return { row };
     }
+    if (!record) return { row };
     if (!key) {
       row.messages.push("Identidade indisponível. Reabra a planilha para conferir a linha.");
       return { row };

@@ -286,6 +286,7 @@ function planOfficialImport({
     }
     const parentNames = parents?.names.join(" e ");
     const registeredParentage = parents?.parents.every(({ source }) => source === "explicit");
+    const familyWarnings = mapped ? warnings.get(row.key) : undefined;
     return {
       ...row,
       metadata: role ?? undefined,
@@ -297,7 +298,16 @@ function planOfficialImport({
       parentSummary: parentNames
         ? `${registeredParentage ? "Filiação registrada" : "Filiação sugerida"} · ${parentNames}`
         : undefined,
-      familyWarnings: mapped ? warnings.get(row.key) : undefined,
+      familyWarnings: siblingConfirmed
+        ? [
+            ...(familyWarnings ?? []).filter(
+              (message) =>
+                !message.startsWith("confirme a natureza da irmandade") &&
+                !message.startsWith("sem ligação confirmada com a árvore"),
+            ),
+            ...(!parentNames ? ["Confira os genitores conhecidos na ficha após importar."] : []),
+          ]
+        : familyWarnings,
     };
   });
   return {

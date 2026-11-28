@@ -131,7 +131,7 @@ export function OfficialClanImportPreview({
               <label className="flex min-h-11 items-start gap-3 pt-2 font-medium leading-5 text-ink">
                 <input
                   type="checkbox"
-                  className="mt-0.5 size-5 shrink-0 focus-visible:ring-2 focus-visible:ring-ring"
+                  className="mt-0.5 size-5 shrink-0 accent-forest focus-visible:ring-2 focus-visible:ring-ring"
                   checked={row.siblingConfirmed}
                   disabled={pending || !canConfirmSibling}
                   onChange={(event) => onConfirmSibling(row.line, event.target.checked)}
