@@ -238,6 +238,7 @@ export interface ImportRowResult {
   status: "ok" | "error" | "duplicate" | "skip";
   messages: string[];
   record: ImportRecord | null;
+  sourceRelationship?: string;
 }
 export interface ImportRecord {
   full_name: string;
@@ -257,8 +258,8 @@ export interface ImportRecord {
   notes: string | null;
 }
 
-function needsSiblingReference(relationship: string) {
-  return /^(?:irmao|irma|irmaos|irmas)(?: mais (?:velho|velha|novo|nova))?$/.test(
+export function needsClanSiblingReference(relationship: string) {
+  return /^(?:irmao|irma|irmaos|irmas|irma\(o\))(?: mais (?:velho|velha|novo|nova))?$/.test(
     norm(relationship),
   );
 }
@@ -293,6 +294,26 @@ export function analyzeImport(
   mapping: Mapping,
   existing: { full_name: string; birth_date: string | null }[] = [],
 ): ImportRowResult[] {
+  return analyzeClanRows(rows, mapping, existing, false);
+}
+
+export function isOfficialClanSheet(sheet: ClanSheet) {
+  return (
+    autoMap(sheet.header, false).full_name !== undefined &&
+    sheet.header.some((header) => norm(header) === "descrever o parentesco")
+  );
+}
+
+export function analyzeOfficialClanImport(sheet: ClanSheet): ImportRowResult[] {
+  return analyzeClanRows(sheet.rows, autoMap(sheet.header, false), [], true);
+}
+
+function analyzeClanRows(
+  rows: string[][],
+  mapping: Mapping,
+  existing: { full_name: string; birth_date: string | null }[],
+  official: boolean,
+): ImportRowResult[] {
   const get = (r: string[], k: FieldKey) => {
     const i = mapping[k];
     return i === undefined ? "" : String(r[i] ?? "").trim();
@@ -306,10 +327,13 @@ export function analyzeImport(
       return { line, status: "skip", messages: ["Linha vazia"], record: null };
 
     const rawRelationship = get(r, "relationship");
-    const ambiguousSibling = needsSiblingReference(rawRelationship);
-    const rel = ambiguousSibling
-      ? `${rawRelationship} (referência não informada)`
-      : rawRelationship;
+    const ambiguousSibling =
+      needsClanSiblingReference(rawRelationship) &&
+      (official || norm(rawRelationship) !== "irma(o)");
+    const rel =
+      ambiguousSibling && !official
+        ? `${rawRelationship} (referência não informada)`
+        : rawRelationship;
     const relCanonical = rel ? smartNormalizeRelationship(rel) : null;
     if (relCanonical === "Consulente")
       return {
@@ -320,6 +344,21 @@ export function analyzeImport(
       };
 
     const name = get(r, "full_name");
+    if (
+      official &&
+      !name &&
+      rawRelationship &&
+      r.every((cell, column) => column === mapping.relationship || !String(cell ?? "").trim())
+    )
+      return {
+        line,
+        status: "skip",
+        sourceRelationship: rawRelationship,
+        messages: [
+          "Espaço reservado para um familiar. Preencha o nome quando houver identificação.",
+        ],
+        record: null,
+      };
     if (!name) messages.push("Nome obrigatório");
 
     const birthRaw = get(r, "birth");
@@ -327,29 +366,53 @@ export function analyzeImport(
     const deathFlag = /^(sim|x|falecid[oa])$/i.test(deathRaw);
     const birthP = parseDateField(birthRaw);
     const deathP = deathFlag ? ({ kind: "empty" } as ParsedDate) : parseDateField(deathRaw);
-    if (birthP.kind === "invalid")
-      messages.push(`Nascimento inválido: "${birthRaw}" (${birthP.reason})`);
-    if (deathP.kind === "invalid")
-      messages.push(`Falecimento inválido: "${deathRaw}" (${deathP.reason})`);
-    const birth = birthP.kind === "exact" ? birthP.iso : null;
-    const death = deathP.kind === "exact" ? deathP.iso : null;
-    if (birth && death && birth > death) messages.push("Falecimento anterior ao nascimento");
+    let birth = birthP.kind === "exact" ? birthP.iso : null;
+    let death = deathP.kind === "exact" ? deathP.iso : null;
+    const dateConflict = !!(birth && death && birth > death);
     const orderRaw = get(r, "order");
     const birthOrder = parseBirthOrder(orderRaw);
-    if (orderRaw && birthOrder === null)
-      messages.push(`Ordem deve ser inteiro positivo: "${orderRaw}"`);
 
     const warnings: string[] = [];
+    const sourceNotes: string[] = [];
+    const preserveForReview = (warning: string, source: string) => {
+      if (official) {
+        warnings.push(warning);
+        sourceNotes.push(`[Importação] ${source}`);
+      } else messages.push(warning);
+    };
+    if (birthP.kind === "invalid")
+      preserveForReview(
+        `Nascimento inválido: "${birthRaw}" (${birthP.reason})`,
+        `Nascimento a conferir: "${birthRaw}"`,
+      );
+    if (deathP.kind === "invalid")
+      preserveForReview(
+        `Falecimento inválido: "${deathRaw}" (${deathP.reason})`,
+        `Falecimento a conferir: "${deathRaw}"`,
+      );
+    if (dateConflict) {
+      preserveForReview(
+        "Falecimento anterior ao nascimento",
+        `Datas a conferir: nascimento "${birthRaw}" e falecimento "${deathRaw}"`,
+      );
+      if (official) birth = death = null;
+    }
+    if (orderRaw && birthOrder === null)
+      preserveForReview(
+        official
+          ? `Ordem de nascimento preservada em observações: "${orderRaw}"`
+          : `Ordem deve ser inteiro positivo: "${orderRaw}"`,
+        `Ordem de nascimento informada: "${orderRaw}"`,
+      );
     if (ambiguousSibling)
       warnings.push(
         "Irmão de quem? Indique a pessoa de referência ou registre a filiação no mapa.",
       );
-    const partialNotes: string[] = [];
     if (birthP.kind === "partial") {
       warnings.push(
         `Nascimento parcial ("${birthP.raw}", ${birthP.label}): preservado com a precisão informada`,
       );
-      partialNotes.push(
+      sourceNotes.push(
         `[Importação] Nascimento informado: "${birthP.raw}" (${birthP.label}; não gravado como data exata)`,
       );
     }
@@ -357,12 +420,19 @@ export function analyzeImport(
       warnings.push(
         `Falecimento parcial ("${deathP.raw}", ${deathP.label}): preservado com a precisão informada`,
       );
-      partialNotes.push(
+      sourceNotes.push(
         `[Importação] Falecimento informado: "${deathP.raw}" (${deathP.label}; não gravado como data exata)`,
       );
     }
 
-    if (messages.length) return { line, status: "error", messages, record: null };
+    if (messages.length)
+      return {
+        line,
+        status: "error",
+        messages,
+        record: null,
+        ...(official ? { sourceRelationship: rawRelationship } : {}),
+      };
 
     const k = key(name, birth);
     const dup = seen.has(k);
@@ -376,7 +446,7 @@ export function analyzeImport(
       gestational_weeks: get(r, "gestation") || null,
       death_date: death,
       ...(deathP.kind === "partial" ? { death_date_partial: deathP.raw } : {}),
-      is_deceased: !!deathRaw,
+      is_deceased: official ? deathFlag || !!death || deathP.kind === "partial" : !!deathRaw,
       health_conditions: get(r, "illnesses")
         .split(",")
         .map((x) => x.trim())
@@ -385,7 +455,7 @@ export function analyzeImport(
       vices: get(r, "vices") || null,
       temperament: get(r, "temperament") || null,
       birth_order: birthOrder,
-      notes: [get(r, "notes"), ...partialNotes].filter(Boolean).join("\n") || null,
+      notes: [get(r, "notes"), ...sourceNotes].filter(Boolean).join("\n") || null,
     };
     if (dup)
       return {

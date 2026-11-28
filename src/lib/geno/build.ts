@@ -244,6 +244,18 @@ export function recognizedGeneration(rel: string | null | undefined): number {
   return 0;
 }
 
+/** Um ramo declarado pode orientar o desenho sem identificar o ancestral exato. */
+function collateralBranch(role: string): Side | undefined {
+  const side = role
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .match(/^irma(?:o|\(o\))?s?\s+(?:d[oaes]\s+)?(?:bis)?avo\s+(pat|mat)(?:erno|erna)$/)?.[1];
+  if (side === "pat") return "paternal";
+  if (side === "mat") return "maternal";
+  return undefined;
+}
+
 function reach<T>(seeds: Iterable<T>, neighbors: (node: T) => Iterable<T>): Set<T> {
   const queue = [...seeds];
   const seen = new Set(queue);
@@ -349,7 +361,8 @@ export function buildLogicalGraph({
       id: p.id,
       row: p,
       generation: recognizedGeneration(role),
-      branchId: p.id === proband.id ? "proband" : (slot?.branchId ?? "other"),
+      branchId:
+        p.id === proband.id ? "proband" : (slot?.branchId ?? collateralBranch(role) ?? "other"),
       lane: "pending",
     });
   }

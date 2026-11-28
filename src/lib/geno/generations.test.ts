@@ -104,6 +104,63 @@ function threeGen() {
 }
 
 describe("filiação revisada e etiquetas legadas", () => {
+  it("usa o ramo declarado de colaterais sem pressupor os genitores", () => {
+    const consultante = p("Consultante", { is_proband: true });
+    const mother = p("Mãe", { relationship_to_proband: "Mãe" });
+    const grandfather = p("Avô", { relationship_to_proband: "Avô materno" });
+    const grandmother = p("Avó", { relationship_to_proband: "Avó materna" });
+    const grandfatherParent = p("Bisavô A", {
+      relationship_to_proband: "BISAVÔ (pai avô materno)",
+    });
+    const grandmotherParent = p("Bisavô B", {
+      relationship_to_proband: "BISAVÔ (pai avÓ materno)",
+    });
+    const grandmotherSibling = p("Irmão da avó", { relationship_to_proband: "IRMÃO avó materna" });
+    const paternalSibling = p("Irmã de bisavó paterna", {
+      relationship_to_proband: "irmãos da bisavó PATERNA",
+    });
+    const unknownSibling = p("Irmão de bisavó", { relationship_to_proband: "irmãos da bisavó" });
+    const persons = [
+      consultante,
+      mother,
+      grandfather,
+      grandmother,
+      grandfatherParent,
+      grandmotherParent,
+      grandmotherSibling,
+      paternalSibling,
+      unknownSibling,
+    ];
+    const graph = buildLogicalGraph({ persons, rels: [] });
+    const { personPos } = layoutGraph(graph);
+
+    expect(getResolvedParents(graph, grandfather.id).map(({ personId }) => personId)).toEqual([
+      grandfatherParent.id,
+    ]);
+    expect(getResolvedParents(graph, grandmother.id).map(({ personId }) => personId)).toEqual([
+      grandmotherParent.id,
+    ]);
+    expect(graph.persons.get(grandmotherSibling.id)).toMatchObject({
+      branchId: "maternal",
+      generation: 2,
+    });
+    expect(personPos.get(grandmotherSibling.id)?.y).toBe(personPos.get(grandmother.id)?.y);
+    expect(graph.persons.get(paternalSibling.id)).toMatchObject({
+      branchId: "paternal",
+      generation: 3,
+    });
+    expect(graph.persons.get(unknownSibling.id)).toMatchObject({
+      branchId: "other",
+      generation: 3,
+    });
+    expect(graph.topRowIds).toEqual(new Set([consultante.id]));
+    for (const sibling of [grandmotherSibling, paternalSibling, unknownSibling]) {
+      expect(getResolvedParents(graph, sibling.id)).toEqual([]);
+      expect(getSuggestedParents(graph, sibling.id)).toEqual([]);
+      expect(graph.pendingPersonIds.has(sibling.id)).toBe(true);
+    }
+  });
+
   it("reúne as irmãs na primeira linha depois da confirmação do genitor em comum", () => {
     const consultante = p("Consultante", { is_proband: true });
     const pai = p("Pai", { relationship_to_proband: "Pai" });

@@ -12,7 +12,12 @@ describe("parentesco explícito e rótulos legados", () => {
     "avô",
     "avó do consultante",
     "tio-avô paterno",
+    "IRMÃOS DO AVÔ",
     "Irmãos do bisavô",
+    "irmãos da bisavó PATERNA",
+    "Bisavô (pai avo mat)",
+    "Bisavô materno (pai do avô paterno)",
+    "Bisavô (pai do avó materna)",
     "Irmão de criação",
     "Irmã adotiva",
     "Meio irmão",
@@ -29,6 +34,15 @@ describe("parentesco explícito e rótulos legados", () => {
     ["irmã da avó do pai", "Irmã(o) da avó paterna"],
     ["irmã do bisavô materno pai da avó", "Irmã(o) do Bisavô materno (pai da avó)"],
     ["irmã do consulente", "Irmã(o)"],
+    ["irmã da consultante", "Irmã(o)"],
+    ["Consultante", "Consulente"],
+    ["IRMÃO avó materna", "Irmã(o) da avó materna"],
+    ["Bisavó (mãe avô paterno", "Bisavó paterna (mãe do avô)"],
+    ["BISAVÔ (pai avô materno)", "Bisavô materno (pai do avô)"],
+    ["BISAVÔ (pai avÓ materno)", "Bisavô materno (pai da avó)"],
+    ["BISAVÓ (mãe avÓ materno)", "Bisavó materna (mãe da avó)"],
+    ["Bisavo (mae avo paterna)", "Bisavó paterna (mãe da avó)"],
+    ["Irmã da bisavó (mãe avó mat)", "Irmã(o) da Bisavó materna (mãe da avó)"],
   ])("reconhece o caminho completo %j", (label, canonical) => {
     expect(smartNormalizeRelationship(label)).toBe(canonical);
   });

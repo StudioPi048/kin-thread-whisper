@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import {
   autoMap,
   analyzeImport,
+  analyzeOfficialClanImport,
+  isOfficialClanSheet,
   parseDateField,
   parseDateString,
   readClanFile,
@@ -40,6 +42,50 @@ describe("importação da planilha", () => {
     expect(second.record?.birth_order).toBe(2);
     expect(third.record?.birth_order).toBe(3);
     expect(relative.status).toBe("error");
+  });
+  it("reconhece o modelo de uma aba e preserva informações imprecisas sem bloquear a ficha", () => {
+    const sheet = {
+      name: "Planilha1",
+      header: [
+        "NOME",
+        "descrever o PARENTESCO",
+        "Data nascimento",
+        "Data morte",
+        "Ordem de nascimento",
+        "observações sobre esta pessoa (descrição)",
+      ],
+      rows: [
+        ["", "Irmã(o)"],
+        ["Ada Exemplo", "Irmã", "18/02/1970", "17/02/1969", "mais nova", "Nota fictícia"],
+        ["Rui Exemplo", "Pai", "sem precisão", "sim", "segundo filho"],
+        ["Lia Exemplo", "Mãe", "1970", ""],
+        ["", "Avô paterno", "1940"],
+        [],
+      ],
+    };
+    expect(isOfficialClanSheet(sheet)).toBe(true);
+    expect(isOfficialClanSheet({ ...sheet, header: ["Nome", "Parentesco"] })).toBe(false);
+    const [placeholder, sister, father, mother, incomplete, blank] =
+      analyzeOfficialClanImport(sheet);
+    expect(placeholder).toMatchObject({ status: "skip", sourceRelationship: "Irmã(o)" });
+    expect(sister).toMatchObject({
+      status: "ok",
+      record: {
+        relationship_to_proband: "Irmã",
+        birth_date: null,
+        death_date: null,
+        is_deceased: false,
+        birth_order: null,
+      },
+    });
+    expect(sister.record?.notes).toContain("Nota fictícia");
+    expect(sister.record?.notes).toContain('nascimento "18/02/1970" e falecimento "17/02/1969"');
+    expect(sister.record?.notes).toContain('Ordem de nascimento informada: "mais nova"');
+    expect(father.record).toMatchObject({ birth_date: null, is_deceased: true, birth_order: 2 });
+    expect(father.record?.notes).toContain('Nascimento a conferir: "sem precisão"');
+    expect(mother.record).toMatchObject({ birth_date: null, birth_date_partial: "1970" });
+    expect(incomplete.status).toBe("error");
+    expect(blank.status).toBe("skip");
   });
   it("erros por linha, sem descartar as válidas", () => {
     const m = autoMap(["Nome", "Parentesco", "Nascimento"]);

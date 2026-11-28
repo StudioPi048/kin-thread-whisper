@@ -56,9 +56,13 @@ import {
   readClanWorkbook,
   autoMap,
   analyzeImport,
+  analyzeOfficialClanImport,
+  isOfficialClanSheet,
+  needsClanSiblingReference,
   IMPORT_FIELDS,
   type Mapping,
   type ImportRecord,
+  type ImportRowResult,
   type ClanSheet,
 } from "@/lib/clan-import";
 import {
@@ -71,6 +75,8 @@ import {
   type WorkbookParentageReview,
 } from "@/lib/clan-workbook";
 import { ClanImportRow, ClanSheetSelect, ClanWorkbookPreview } from "./clan-workbook-preview";
+import { OfficialClanImportPreview } from "./official-clan-import-preview";
+import { getOfficialClanImportKeys, planOfficialClanPeople } from "@/lib/official-clan-workbook";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -180,6 +186,131 @@ function parentSummary(graph: LogicalGraph, personId: string) {
     (parent) => graph.persons.get(parent.personId)?.row.full_name.trim() || "Pessoa sem nome",
   );
   return { parents, names };
+}
+
+function planOfficialImport({
+  clientId,
+  analysis,
+  keys,
+  snapshot,
+  choices,
+  siblingLines,
+}: {
+  clientId: string;
+  analysis: ImportRowResult[];
+  keys: ReadonlyMap<number, string>;
+  snapshot: ClinicalIntelData;
+  choices: Record<string, string>;
+  siblingLines: ReadonlySet<number>;
+}) {
+  const preview = planOfficialClanPeople({
+    analysis,
+    keys,
+    existingPeople: snapshot.persons,
+    archivedPeople: snapshot.archivedPersons,
+    choices,
+  });
+  const byLine = new Map(analysis.map((row) => [row.line, row]));
+  const patches = new Map(preview.plan.people.map((write) => [write.key, write.patch]));
+  const relatives = snapshot.persons.map((person) => ({ ...person, ...patches.get(person.id) }));
+  for (const row of preview.rows) {
+    const record = byLine.get(row.line)?.record;
+    if (record && row.state === "include") {
+      relatives.push({ ...previewPerson(clientId, row.line, record), id: row.key });
+    }
+  }
+  const proband = relatives.find((person) => person.is_proband);
+  const topology = getGenogramTopology({
+    persons: relatives,
+    relationships: snapshot.relationships,
+    archivedPersons: snapshot.archivedPersons,
+    archivedRelationships: snapshot.archivedRelationships,
+  });
+  const graph = buildLogicalGraph({ ...topology, probandId: proband?.id });
+  const referenceBiologicalParents = new Set(
+    (proband ? getResolvedParents(graph, proband.id) : [])
+      .filter(({ kind }) => kind === "biological")
+      .map(({ personId }) => personId),
+  );
+  const warnings = new Map<string, string[]>();
+  for (const { personId, message } of graph.warnings) {
+    const list = warnings.get(personId) ?? [];
+    list.push(message);
+    warnings.set(personId, list);
+  }
+  const rows = preview.rows.map((row) => {
+    const source = byLine.get(row.line);
+    const role = source?.record?.relationship_to_proband ?? source?.sourceRelationship;
+    const person =
+      row.state === "include" || row.state === "update" || row.state === "keep"
+        ? graph.persons.get(row.key)
+        : undefined;
+    const mapped = Boolean(person);
+    const isBiologicalSibling = mapped && graph.topRowIds.has(row.key);
+    const parents = mapped ? parentSummary(graph, row.key) : null;
+    const biologicalParents = parents?.parents.filter(({ kind }) => kind === "biological");
+    const incompatibleParentage =
+      referenceBiologicalParents.size === 2 &&
+      biologicalParents?.length === 2 &&
+      biologicalParents.every(({ personId }) => !referenceBiologicalParents.has(personId));
+    const siblingEligible = Boolean(
+      proband &&
+      mapped &&
+      (person?.lane === "pending" || person?.lane === "social") &&
+      row.key !== proband.id &&
+      role &&
+      needsClanSiblingReference(role) &&
+      !incompatibleParentage &&
+      !isBiologicalSibling &&
+      !snapshot.relationships.some(
+        (link) =>
+          link.relationship_type === "sibling" &&
+          ((link.from_person_id === proband.id && link.to_person_id === row.key) ||
+            (link.to_person_id === proband.id && link.from_person_id === row.key)),
+      ),
+    );
+    const siblingConfirmed = Boolean(siblingEligible && siblingLines.has(row.line));
+    if (proband && siblingConfirmed) {
+      preview.plan.links.push({
+        key: null,
+        relationship_id: null,
+        expected_updated_at: null,
+        from_key: proband.id,
+        to_key: row.key,
+        relationship_type: "sibling",
+        qualifier: "biological",
+        start_date: null,
+        end_date: null,
+        notes: null,
+      });
+    }
+    const parentNames = parents?.names.join(" e ");
+    const registeredParentage = parents?.parents.every(({ source }) => source === "explicit");
+    return {
+      ...row,
+      metadata: role ?? undefined,
+      messages: siblingConfirmed
+        ? row.messages.filter((message) => !message.startsWith("Irmão de quem?"))
+        : row.messages,
+      siblingEligible,
+      siblingConfirmed,
+      parentSummary: parentNames
+        ? `${registeredParentage ? "Filiação registrada" : "Filiação sugerida"} · ${parentNames}`
+        : undefined,
+      familyWarnings: mapped ? warnings.get(row.key) : undefined,
+    };
+  });
+  return {
+    ...preview,
+    rows,
+    actionable: preview.actionable || preview.plan.links.length > 0,
+    consultanteName: proband?.full_name,
+    linkedCount: rows.filter(({ parentSummary }) => parentSummary).length,
+    pendingCount: rows.filter(({ familyWarnings }) => familyWarnings?.length).length,
+    skippedPlaceholders: analysis.filter(
+      ({ status, sourceRelationship }) => status === "skip" && sourceRelationship,
+    ).length,
+  };
 }
 
 export function ClanSpreadsheet({
@@ -581,12 +712,41 @@ export function ClanSpreadsheet({
     linkSheet: string;
     mapping: Mapping;
     snapshot?: WorkbookSnapshot;
+    officialSnapshot?: ClinicalIntelData;
+    officialKeys: Map<string, ReadonlyMap<number, string>>;
   } | null>(null);
   const [identityChoices, setIdentityChoices] = useState<Record<string, string>>({});
+  const [officialSiblingLines, setOfficialSiblingLines] = useState<Set<number>>(new Set());
   const [replaceParentage, setReplaceParentage] = useState(false);
   const [importReplace, setImportReplace] = useState(false);
   const [importDuplicates, setImportDuplicates] = useState(false);
   const structuredImport = !!importPreview && isIdentifiedClanSheet(importPreview.people);
+  const officialKeys = importPreview?.officialKeys.get(importPreview.people.name);
+  const officialAnalysis = useMemo(
+    () => (importPreview && officialKeys ? analyzeOfficialClanImport(importPreview.people) : []),
+    [importPreview, officialKeys],
+  );
+  const officialPreview = useMemo(
+    () =>
+      importPreview?.officialSnapshot && officialKeys
+        ? planOfficialImport({
+            clientId,
+            analysis: officialAnalysis,
+            keys: officialKeys,
+            snapshot: importPreview.officialSnapshot,
+            choices: identityChoices,
+            siblingLines: officialSiblingLines,
+          })
+        : null,
+    [
+      clientId,
+      importPreview,
+      officialKeys,
+      officialAnalysis,
+      identityChoices,
+      officialSiblingLines,
+    ],
+  );
   const selectedLinkSheet = importPreview?.sheets.find(
     (sheet) => sheet.name === importPreview.linkSheet,
   );
@@ -620,7 +780,7 @@ export function ClanSpreadsheet({
   );
   const analysis = useMemo(
     () =>
-      importPreview && !structuredImport
+      importPreview && !structuredImport && !officialKeys
         ? analyzeImport(
             importPreview.people.rows,
             importPreview.mapping,
@@ -629,7 +789,7 @@ export function ClanSpreadsheet({
               : (persons ?? []).map((p) => ({ full_name: p.full_name, birth_date: p.birth_date })),
           )
         : [],
-    [importPreview, importReplace, persons, structuredImport],
+    [importPreview, importReplace, officialKeys, persons, structuredImport],
   );
   const toImport = useMemo(
     () =>
@@ -653,27 +813,40 @@ export function ClanSpreadsheet({
         .slice(0, 200),
     [analysis],
   );
-  const importSummary = workbookPreview
+  const importSummary = officialPreview
     ? [
-        `${workbookPreview.people.filter((row) => row.state === "include").length} a incluir`,
-        `${workbookPreview.people.filter((row) => row.state === "update").length} a atualizar`,
-        `${workbookPreview.plan.links.length} ${workbookPreview.plan.links.length === 1 ? "vínculo novo" : "vínculos novos"}`,
-        `${workbookPreview.plan.parentages.length} ${workbookPreview.plan.parentages.length === 1 ? "filiação a registrar" : "filiações a registrar"}`,
+        `${officialPreview.counts.include} novas`,
+        `${officialPreview.counts.update} a completar`,
+        `${officialPreview.counts.keep} mantidas`,
+        `${officialPreview.plan.links.length} irmandades confirmadas`,
       ].join(" · ")
-    : `${toImport.length} ${toImport.length === 1 ? "linha selecionada" : "linhas selecionadas"} · ${analysis.filter((row) => row.status === "error").length} com erro`;
-  const importBlock = workbookPreview
-    ? workbookPreview.blocking
-      ? "Resolva as correspondências e os erros de pessoas ou vínculos."
-      : !workbookPreview.actionable
+    : workbookPreview
+      ? [
+          `${workbookPreview.people.filter((row) => row.state === "include").length} a incluir`,
+          `${workbookPreview.people.filter((row) => row.state === "update").length} a atualizar`,
+          `${workbookPreview.plan.links.length} ${workbookPreview.plan.links.length === 1 ? "vínculo novo" : "vínculos novos"}`,
+          `${workbookPreview.plan.parentages.length} ${workbookPreview.plan.parentages.length === 1 ? "filiação a registrar" : "filiações a registrar"}`,
+        ].join(" · ")
+      : `${toImport.length} ${toImport.length === 1 ? "linha selecionada" : "linhas selecionadas"} · ${analysis.filter((row) => row.status === "error").length} com erro`;
+  const importBlock = officialPreview
+    ? officialPreview.blocking
+      ? "Confira as correspondências ou ignore as linhas que precisam de revisão."
+      : !officialPreview.actionable
         ? "Nenhuma alteração para gravar."
         : null
-    : importReplace && hasRegisteredLinks
-      ? "Desmarque a substituição para preservar os vínculos."
-      : toImport.length === 0
-        ? "Nenhuma linha válida selecionada."
-        : null;
+    : workbookPreview
+      ? workbookPreview.blocking
+        ? "Resolva as correspondências e os erros de pessoas ou vínculos."
+        : !workbookPreview.actionable
+          ? "Nenhuma alteração para gravar."
+          : null
+      : importReplace && hasRegisteredLinks
+        ? "Desmarque a substituição para preservar os vínculos."
+        : toImport.length === 0
+          ? "Nenhuma linha válida selecionada."
+          : null;
   const importGraph = useMemo(() => {
-    if (!importPreview) return null;
+    if (!importPreview || officialKeys || structuredImport) return null;
     const original = importReplace ? (persons ?? []).filter((p) => p.is_proband) : (persons ?? []);
     const imported = toImport.flatMap((row) =>
       row.record ? [previewPerson(clientId, row.line, row.record)] : [],
@@ -684,30 +857,56 @@ export function ClanSpreadsheet({
       rels,
       probandId: original.find((person) => person.is_proband)?.id,
     });
-  }, [clientId, importPreview, importReplace, persons, relationships, toImport]);
+  }, [
+    clientId,
+    importPreview,
+    importReplace,
+    officialKeys,
+    structuredImport,
+    persons,
+    relationships,
+    toImport,
+  ]);
+  const readOfficialSnapshot = () => qc.fetchQuery({ ...familyQuery, staleTime: 0 });
   const confirmImport = useMutation({
     mutationFn: async () => {
       await queueRef.current!.flush();
       if (!importPreview) throw new Error("Abra uma planilha para importar.");
-      if (structuredImport) {
-        if (!workbookPreview) throw new Error("Reabra a planilha para conferir a prévia.");
-        const latest = await readWorkbookSnapshot(clientId);
-        const current = planClanWorkbook({
-          peopleSheet: importPreview.people,
-          linksSheet: selectedLinkSheet,
-          reviewSheet: selectedReviewSheet,
-          existingPeople: latest.persons,
-          existingLinks: latest.relationships,
-          existingReviews: latest.reviews,
-          choices: identityChoices,
-          replaceParentage,
-        });
+      if (structuredImport || officialKeys) {
+        const planned = officialPreview ?? workbookPreview;
+        if (!planned) throw new Error("Reabra a planilha para conferir a prévia.");
+        const latest = officialKeys
+          ? { officialSnapshot: await readOfficialSnapshot() }
+          : { snapshot: await readWorkbookSnapshot(clientId) };
+        const current =
+          officialKeys && latest.officialSnapshot
+            ? planOfficialImport({
+                clientId,
+                analysis: officialAnalysis,
+                keys: officialKeys,
+                snapshot: latest.officialSnapshot,
+                choices: identityChoices,
+                siblingLines: officialSiblingLines,
+              })
+            : latest.snapshot &&
+              planClanWorkbook({
+                peopleSheet: importPreview.people,
+                linksSheet: selectedLinkSheet,
+                reviewSheet: selectedReviewSheet,
+                existingPeople: latest.snapshot.persons,
+                existingLinks: latest.snapshot.relationships,
+                existingReviews: latest.snapshot.reviews,
+                choices: identityChoices,
+                replaceParentage,
+              });
         if (
+          !current ||
           current.blocking ||
           !current.actionable ||
-          JSON.stringify(current.plan) !== JSON.stringify(workbookPreview.plan)
+          JSON.stringify(current.plan) !== JSON.stringify(planned.plan)
         ) {
-          setImportPreview((previous) => previous && { ...previous, snapshot: latest });
+          if (officialKeys) setOfficialSiblingLines(new Set());
+          setImportPreview((previous) => previous && { ...previous, ...latest });
           throw new Error(
             "A família mudou desde a prévia. Confira as pessoas, os vínculos e as revisões antes de confirmar.",
           );
@@ -720,8 +919,14 @@ export function ClanSpreadsheet({
         });
         if (error) {
           if (error.code === "40001") {
-            const snapshot = await readWorkbookSnapshot(clientId).catch(() => null);
-            if (snapshot) setImportPreview((previous) => previous && { ...previous, snapshot });
+            if (officialKeys) setOfficialSiblingLines(new Set());
+            const refreshed = await (
+              officialKeys
+                ? readOfficialSnapshot().then((officialSnapshot) => ({ officialSnapshot }))
+                : readWorkbookSnapshot(clientId).then((snapshot) => ({ snapshot }))
+            ).catch(() => null);
+            if (refreshed)
+              setImportPreview((previous) => previous && { ...previous, ...refreshed });
           }
           throw new Error(error.message);
         }
@@ -758,10 +963,14 @@ export function ClanSpreadsheet({
         typeof result === "number"
           ? `${result} familiares importados.`
           : `Planilha salva. ${result.inserted} novas pessoas, ${result.updated} atualizadas, ${result.related} vínculos e ${result.reviewed} filiações revisadas.`,
+        officialKeys && onOpenGenogram
+          ? { action: { label: "Abrir genossociograma", onClick: onOpenGenogram } }
+          : undefined,
       );
       setImportPreview(null);
       setImportReplace(false);
       setImportDuplicates(false);
+      setOfficialSiblingLines(new Set());
     },
     onError: (e) =>
       toast.error(
@@ -785,21 +994,43 @@ export function ClanSpreadsheet({
       setImportDuplicates(false);
       setIdentityChoices({});
       setReplaceParentage(false);
+      setOfficialSiblingLines(new Set());
       const reviewSheets = sheets.filter(isClanParentageSheet);
       if (reviewSheets.length > 1)
         throw new Error("Inclua somente uma aba de revisões de filiação.");
       const valid = sheets.filter(
         (sheet) => sheet.header.length && !isClanLinksSheet(sheet) && !isClanParentageSheet(sheet),
       );
+      const officialSheets = valid.filter(
+        (sheet) => isOfficialClanSheet(sheet) && !isIdentifiedClanSheet(sheet),
+      );
       const people =
-        valid.find(isIdentifiedClanSheet) ?? valid.find((sheet) => sheet.rows.length) ?? valid[0];
+        valid.find(isIdentifiedClanSheet) ??
+        officialSheets[0] ??
+        valid.find((sheet) => sheet.rows.length) ??
+        valid[0];
       if (!people) throw new Error("Inclua uma aba de pessoas com os cabeçalhos do modelo.");
+      const [snapshot, officialSnapshot, keyEntries] = await Promise.all([
+        valid.some(isIdentifiedClanSheet) ? readWorkbookSnapshot(clientId) : undefined,
+        officialSheets.length > 0 ? readOfficialSnapshot() : undefined,
+        Promise.all(
+          officialSheets.map(
+            async (sheet) =>
+              [
+                sheet.name,
+                await getOfficialClanImportKeys(clientId, analyzeOfficialClanImport(sheet)),
+              ] as const,
+          ),
+        ),
+      ]);
       setImportPreview({
         sheets,
         people,
         linkSheet: sheets.find(isClanLinksSheet)?.name ?? "",
         mapping: autoMap(people.header),
-        snapshot: isIdentifiedClanSheet(people) ? await readWorkbookSnapshot(clientId) : undefined,
+        snapshot,
+        officialSnapshot,
+        officialKeys: new Map(keyEntries),
       });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Verifique o formato do arquivo.");
@@ -1458,9 +1689,11 @@ export function ClanSpreadsheet({
               Prévia da importação
             </DialogTitle>
             <DialogDescription>
-              {structuredImport
-                ? "Revise as pessoas e os vínculos que serão gravados no dossiê."
-                : "Confira as colunas e as sugestões. A planilha com IDs também permite importar vínculos."}
+              {officialPreview
+                ? "Reconhecemos o modelo oficial de uma aba. Confira as fichas e os vínculos sugeridos."
+                : structuredImport
+                  ? "Revise as pessoas e os vínculos que serão gravados no dossiê."
+                  : "Confira as colunas e as sugestões. A planilha com IDs também permite importar vínculos."}
             </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
@@ -1480,6 +1713,7 @@ export function ClanSpreadsheet({
                     const people = importPreview.sheets.find((sheet) => sheet.name === name);
                     if (!people) return;
                     setIdentityChoices({});
+                    setOfficialSiblingLines(new Set());
                     setImportReplace(false);
                     setReplaceParentage(false);
                     setImportPreview({ ...importPreview, people, mapping: autoMap(people.header) });
@@ -1522,7 +1756,34 @@ export function ClanSpreadsheet({
                 onTemplate={() => void exportWorkbook(true)}
               />
             )}
-            {importPreview && !structuredImport && (
+            {officialPreview && (
+              <OfficialClanImportPreview
+                rows={officialPreview.rows}
+                consultanteName={officialPreview.consultanteName}
+                choices={identityChoices}
+                onChoice={(line, choice) => {
+                  setIdentityChoices((previous) => ({ ...previous, [line]: choice }));
+                  setOfficialSiblingLines((previous) => {
+                    const next = new Set(previous);
+                    next.delete(line);
+                    return next;
+                  });
+                }}
+                onConfirmSibling={(line, value) => {
+                  setOfficialSiblingLines((previous) => {
+                    const next = new Set(previous);
+                    if (value) next.add(line);
+                    else next.delete(line);
+                    return next;
+                  });
+                }}
+                pending={confirmImport.isPending}
+                linkedCount={officialPreview.linkedCount}
+                pendingCount={officialPreview.pendingCount}
+                skippedPlaceholders={officialPreview.skippedPlaceholders}
+              />
+            )}
+            {importPreview && !structuredImport && !officialPreview && (
               <div className="space-y-4 text-[15px]">
                 <fieldset
                   className="grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-3"
@@ -1667,11 +1928,13 @@ export function ClanSpreadsheet({
                 >
                   {confirmImport.isPending
                     ? "Gravando…"
-                    : workbookPreview
-                      ? "Gravar alterações"
-                      : importReplace
-                        ? "Substituir e importar"
-                        : "Importar linhas"}
+                    : officialPreview
+                      ? "Importar planilha"
+                      : workbookPreview
+                        ? "Gravar alterações"
+                        : importReplace
+                          ? "Substituir e importar"
+                          : "Importar linhas"}
                 </Button>
               </div>
             </div>

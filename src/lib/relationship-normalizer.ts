@@ -28,7 +28,10 @@ type TagRule = { tag: string; keywords: string[] };
 // Sinônimos que identificam precisamente os mesmos rótulos do seletor.
 const RULES: TagRule[] = [
   // ── CONSULENTE ──────────────────────────────────────────────
-  { tag: "Consulente", keywords: ["consulente", "paciente", "proband", "cliente", "eu", "self"] },
+  {
+    tag: "Consulente",
+    keywords: ["consulente", "consultante", "paciente", "proband", "cliente", "eu", "self"],
+  },
 
   // ── IRMÃOS ──────────────────────────────────────────────────
   {
@@ -36,6 +39,12 @@ const RULES: TagRule[] = [
     keywords: [
       "irma do consulente",
       "irmao do consulente",
+      "irma da consulente",
+      "irmao da consulente",
+      "irma do consultante",
+      "irmao do consultante",
+      "irma da consultante",
+      "irmao da consultante",
       "irma do paciente",
       "irmao do paciente",
     ],
@@ -269,15 +278,16 @@ const SIBLING_TAG_OF: Record<string, string> = {
   "Bisavó materna (mãe da avó)": "Irmã(o) da Bisavó materna (mãe da avó)",
 };
 
-// Aceita também a ordem "bisavô, pai do avô materno". O texto
-// precisa fornecer a geração, o membro da dupla e o ramo.
-function resolveGreatGrandparentPhrase(raw: string): string | null {
+// A planilha descreve os bisavós em frases como "bisavó (mãe avô paterno".
+// Preserve o acento antes de normalizar, pois avô e avó identificam ramos diferentes.
+function resolveGreatGrandparentPhrase(raw: string): string | null | undefined {
   const match = raw
+    .normalize("NFC")
     .toLowerCase()
     .match(
-      /^bisav([oôó])(?:\s+(pat(?:erno|erna)?|mat(?:erno|erna)?))?[ ,]+\(?\s*(pai|m[aã]e)\s+d([oa])\s+(?:av|vov)([oôó])(?:\s+(pat(?:erno|erna)?|mat(?:erno|erna)?))?\s*\)?$/,
+      /^bisav([oôó])(?:\s+(pat(?:erno|erna)?|mat(?:erno|erna)?))?[ ,]+\(?\s*(pai|m[aã]e)\s+(?:d([oa])\s+)?(?:av|vov)([oôó])(?:\s+(pat(?:erno|erna)?|mat(?:erno|erna)?))?\s*\)?$/,
     );
-  if (!match) return null;
+  if (!match) return undefined;
   const [, self, firstSide, parentRole, article, grandparent, secondSide] = match;
   const side = (firstSide ?? secondSide)?.slice(0, 3);
   if (!side || (firstSide && secondSide && firstSide.slice(0, 3) !== secondSide.slice(0, 3))) {
@@ -285,11 +295,13 @@ function resolveGreatGrandparentPhrase(raw: string): string | null {
   }
   const father = parentRole === "pai";
   if ((self === "ô" && !father) || (self === "ó" && father)) return null;
-  if ((grandparent === "ô" && article === "a") || (grandparent === "ó" && article === "o")) {
-    return null;
-  }
+  const accentGender = grandparent === "ô" ? "o" : grandparent === "ó" ? "a" : undefined;
+  if (article && accentGender && article !== accentGender) return null;
+  const anchorGender = accentGender ?? article ?? secondSide?.match(/ern([ao])$/)?.[1];
+  if (!anchorGender) return null;
   const branch = side === "pat" ? "patern" : "matern";
-  return `Bisav${father ? "ô" : "ó"} ${branch}${father ? "o" : "a"} (${father ? "pai" : "mãe"} ${article === "o" ? "do avô" : "da avó"})`;
+  const anchor = anchorGender === "o" ? "do avô" : "da avó";
+  return `Bisav${father ? "ô" : "ó"} ${branch}${father ? "o" : "a"} (${father ? "pai" : "mãe"} ${anchor})`;
 }
 
 const TAGS = new Map(
@@ -300,7 +312,9 @@ const TAGS = new Map(
 );
 
 function exactAncestor(raw: string): string | undefined {
-  const tag = TAGS.get(clean(raw)) ?? resolveGreatGrandparentPhrase(raw);
+  const phrase = resolveGreatGrandparentPhrase(raw);
+  if (phrase !== undefined) return phrase ?? undefined;
+  const tag = TAGS.get(clean(raw));
   if (tag && ANCESTOR_TAGS.has(tag)) return tag;
 
   // Sem acento no nome do avô/avó e sem indicador de gênero, o ramo
@@ -324,6 +338,8 @@ export function smartNormalizeRelationship(input: string | null | undefined): st
   const raw = input?.trim();
   if (!raw) return "";
 
+  const phrase = resolveGreatGrandparentPhrase(raw);
+  if (phrase !== undefined) return phrase ?? raw;
   const key = clean(raw);
   if (key === "irma" && !/\(o\)/i.test(raw)) return raw;
   const exact = TAGS.get(key);
